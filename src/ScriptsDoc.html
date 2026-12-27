@@ -1,0 +1,341 @@
+<script>
+/* ScriptsDoc.html — ตัวอย่างเอกสาร สร้าง PDF ที่ล็อกการแก้ไข และทะเบียนเอกสาร (ES5) */
+var CDN = 'https://cdn.jsdelivr.net/npm/';
+var FONT_URL = { normal: CDN + '@apw-pdf/fonts@0.1.0/files/THSarabunNew-Regular.ttf', bold: CDN + '@apw-pdf/fonts@0.1.0/files/THSarabunNew-Bold.ttf' };
+
+// ---------- เลือกนักเรียน ----------
+function pageDocs() {
+  load('docs', 'จัดทำ ปพ.6', callServer('studentsList'), function (all) {
+    $('page').innerHTML = '<h1>จัดทำ ปพ.6</h1>' + studentFilterBar(all, '<div><label for="dy">ปีการศึกษา</label><input class="form-control" id="dy" inputmode="numeric" maxlength="4" size="6" value="' + esc(S.meta.year) + '"></div><div><label for="df">แบบเอกสาร</label><select class="form-select" id="df">' + options(DOC_FORMS, lastForm) + '</select></div>') + '<div class="panel flush" id="tb"></div>';
+    function draw() {
+      var rows = filterStudents(all);
+      $('tb').innerHTML = table([{ h: 'รหัส', k: 'student_id' }, { h: 'ชื่อ-สกุล', f: function (s) { return esc(s.prefix + s.first_name + ' ' + s.last_name); } },
+        { h: 'ห้อง', f: function (s) { return esc(s.class_level + '/' + s.room); } }, { h: 'สถานะ', k: 'status' },
+        { h: '', cls: 'act', f: function () { return btn('open', 'เปิดเอกสาร', 'primary'); } }], rows, all.length ? 'ไม่พบนักเรียนตามเงื่อนไข' : 'ยังไม่มีข้อมูลนักเรียน');
+      onAct($('tb'), rows, { open: function (s) { lastForm = $('df').value; openPreview(s.student_id, $('dy').value.trim(), lastForm); } });
+    }
+    $('fq').oninput = draw; $('fc').onchange = draw; draw();
+  });
+}
+
+var DOC_FORMS = [{ value: '1', label: 'รายภาคเรียน: ภาคเรียนที่ 1' }, { value: '2', label: 'รายภาคเรียน: ภาคเรียนที่ 2' }, { value: 'ALL', label: 'สะสมทุกภาคเรียน' }];
+var lastForm = '1';
+
+function openPreview(id, year, form) {
+  load('docs', 'จัดทำ ปพ.6', callServer('docPreview', { student_id: id, academic_year: year, form: form }), function (doc) {
+    var warn = [];
+    if (doc.term && doc.term.evals_missing) warn.push('ยังไม่ได้กรอกผลการประเมิน ' + doc.term.evals_missing + ' ด้าน (เมนูสมุดรายวิชา หรือบันทึกผลการประเมิน) เอกสารจะแสดงเป็น -');
+    if (!doc.has_grades) warn.push('ยังไม่มีผลการเรียนในช่วงที่เลือก จึงออกเอกสารไม่ได้');
+    if (doc.not_ready) warn.push('มี ' + doc.not_ready + ' รายวิชาที่คะแนนยังไม่ครบ จะไม่แสดงในเอกสาร');
+    if (doc.summary.incomplete) warn.push('มีผล ร หรือ มส ' + doc.summary.incomplete + ' รายวิชา');
+    if ((doc.existing || []).length) warn.push('เคยออกเอกสารของปีนี้แล้ว: ' + doc.existing.join(', ') + ' หากต้องการพิมพ์ซ้ำให้ใช้เมนูทะเบียนเอกสาร');
+    if (!doc.sign.teacher) warn.push('ยังไม่ได้กำหนดครูประจำชั้นของห้องนี้ ช่องลงนามจะเว้นชื่อไว้');
+    $('page').innerHTML = '<div class="no-print"><h1>' + esc(doc.student.name) + '</h1>' +
+      (warn.length ? '<div class="alert alert-warning"><ul class="mb-0">' + warn.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div>' : '') +
+      '<div class="bar"><button class="btn btn-outline-primary" id="dBack">กลับ</button>' +
+      (canIssue() ? '<div class="grow"><label for="dRemark">หมายเหตุในเอกสาร</label><input class="form-control" id="dRemark" maxlength="500"></div>' : '') +
+      '<button class="btn btn-outline-primary" id="dPrint">พิมพ์ฉบับร่าง</button>' +
+      (canIssue() ? '<button class="btn btn-primary" id="dIssue"' + (doc.has_grades ? '' : ' disabled') + '>ออกเลขที่และสร้าง PDF</button>' : '') + '</div></div>' +
+      '<div class="paper-scroll"><div class="paper" id="paper">' + paperHtml(doc) + '</div></div>';
+    $('dBack').onclick = function () { pageDocs(); };
+    $('dPrint').onclick = function () { window.print(); };
+    if ($('dRemark')) $('dRemark').oninput = function () { $('pRemark').textContent = this.value || '-'; };
+    if ($('dIssue')) $('dIssue').onclick = function () {
+      if (!confirm('ออกเอกสารให้ ' + doc.student.name + ' ระบบจะใช้เลขที่ถัดไป และลบเลขที่นี้ไม่ได้ ดำเนินการต่อหรือไม่')) return;
+      $('dIssue').disabled = true;
+      var no = '';
+      // เตรียมฟอนต์และตัวสร้าง PDF ให้พร้อมก่อนจองเลข จะได้ไม่เสียเลขเปล่าเมื่ออินเทอร์เน็ตมีปัญหา
+      loadPdfKit().then(function () { return callServer('docIssue', { student_id: id, academic_year: year, form: form, remark: $('dRemark').value }, 'กำลังออกเลขที่'); })
+        .then(function (d) { no = d.document_no; return makePdf(no); })
+        .then(function () { toast('ออกเอกสาร ' + no + ' แล้ว'); go('issued'); })
+        .catch(function (e) {
+          if (no) { go('issued'); toast('ออกเอกสาร ' + no + ' แล้ว แต่สร้าง PDF ไม่สำเร็จ กด "สร้าง PDF" ในทะเบียนเพื่อลองใหม่ (' + e.message + ')', true); }
+          else { fail(e); if ($('dIssue')) $('dIssue').disabled = false; }
+        });
+    };
+  });
+}
+
+// ---------- ข้อมูลที่ใช้ร่วมกันระหว่างตัวอย่างหน้าจอและ PDF ----------
+function infoRows(d) {
+  var s = d.student;
+  return [
+    ['ชื่อ-สกุล', s.name, 'เลขประจำตัวนักเรียน', s.id],
+    ['เลขประจำตัวประชาชน', s.national_id, 'เพศ', s.gender],
+    ['วันเกิด', thaiDate(s.birthdate) || '-', 'ชั้น', thaiClass(s.class_level) + '/' + s.room],
+    ['ระดับการศึกษา', d.group, 'สถานภาพ', s.status]
+  ];
+}
+function credit(n) { return Number(n || 0).toFixed(1); }
+function summaryRow(d) {
+  return [['หน่วยกิตที่เรียน', credit(d.summary.registered)], ['หน่วยกิตที่ได้', credit(d.summary.earned)], ['ผลการเรียนเฉลี่ยสะสม (GPAX)', d.summary.gpax || '-']];
+}
+function legend(d) {
+  return 'ร = รอการตัดสินผลการเรียน   มส = ไม่มีสิทธิ์เข้ารับการประเมินผลปลายภาคเรียน   ' +
+    (d.summary.policy === 'ZERO' ? '(ร และ มส คิดเป็น 0 ในผลการเรียนเฉลี่ย)' : '(ร และ มส ไม่นำมาคิดผลการเรียนเฉลี่ยจนกว่าจะแก้ไข)');
+}
+function schoolLine(d) {
+  return [d.school.address, d.school.province, d.school.code ? 'รหัสสถานศึกษา ' + d.school.code : ''].filter(function (x) { return x; }).join('  ');
+}
+function signers(d) {
+  return [{ name: d.sign.teacher, pos: 'ครูประจำชั้น' }, { name: d.sign.registrar, pos: 'นายทะเบียน', img: d.sign.registrar_image }, { name: d.sign.director, pos: 'ผู้อำนวยการสถานศึกษา', img: d.sign.director_image }];
+}
+var BLANK_NAME = '(..............................................)';
+
+/** แบบรายภาคเรียน: ผู้ลงนามเพิ่มหัวหน้างานวิชาการและผู้ปกครอง */
+function termSigners(d) {
+  var a = signers(d), out = [a[0]];
+  if (d.sign.academic_head) out.push({ name: d.sign.academic_head, pos: 'หัวหน้างานวิชาการ' });
+  return out.concat([a[1], a[2], { name: '', pos: 'ผู้ปกครองนักเรียน' }]);
+}
+function termHeading(d) { return 'ชั้น' + thaiClass(d.student.class_level) + (d.student.room ? '/' + d.student.room : '') + '  ภาคเรียนที่ ' + d.term.semester + '  ปีการศึกษา ' + d.term.year +
+  (d.term.attend ? '  เวลาเรียน ' + d.term.attend.present + '/' + d.term.attend.full + ' วัน (ร้อยละ ' + d.term.attend.percent + ')' : ''); }
+function termInfo(d) { return [['ชื่อ-สกุล', d.student.name], ['เลขประจำตัว', d.student.id], ['เลขประชาชน', d.student.national_id], ['วันเกิด', thaiDate(d.student.birthdate) || '-']]; }
+/** แถวสรุปด้านซ้ายล่าง: [ข้อความ, ค่า] ค่าเป็น null = หัวข้อ */
+function termSummary(d) {
+  var t = d.term, e = t.evals;
+  return [['คะแนนคิดเป็นร้อยละ', t.percent], ['คะแนนรวมได้ลำดับที่', t.rank_score], ['ผลการเรียนเฉลี่ย (GPA)', t.gpa], ['ผลการเรียนเฉลี่ยได้ลำดับที่', t.rank_gpa],
+    ['ผลการเรียนเฉลี่ยสะสม (GPAX)', d.summary.gpax], ['กิจกรรมพัฒนาผู้เรียน', null], ['   แนะแนว', e.guidance], ['   ลูกเสือ-เนตรนารี', e.scout],
+    ['   ชุมนุม ' + e.club_name, e.club], ['   กิจกรรมเพื่อสังคมฯ', e.social], ['คุณลักษณะอันพึงประสงค์', e.character],
+    ['การอ่าน คิดวิเคราะห์ และเขียน', e.reading], ['สมรรถนะสำคัญของผู้เรียน', e.competency]];
+}
+var TERM_HEAD = ['รหัสวิชา', 'รายวิชา', 'หน่วยกิต', 'คะแนนเต็ม', 'เฉลี่ยชั้น', 'คะแนนที่ได้', 'ผลการเรียน'];
+function termCells(r) { return [r.code, r.name, credit(r.credit), '100', r.avg || '-', r.score === '' ? '-' : r.score, r.grade]; }
+
+function termPaperHtml(d) {
+  var t = d.term, w = [12, 38, 10, 10, 10, 10, 10];
+  return '<div class="wm"><span>ฉบับร่าง</span></div><div class="hd"><span></span><div class="c">' + (d.logo ? '<img class="logo" style="height:16mm" alt="ตราโรงเรียน" src="' + esc(d.logo) + '">' : '') + '</div><div class="r">ฉบับร่าง</div></div>' +
+    '<div class="c"><h3>' + esc(d.school.name || '(ยังไม่ได้ตั้งชื่อสถานศึกษา)') + '</h3>' + esc(d.school.affiliation || schoolLine(d)) + '<h3>' + esc(d.title) + '</h3><b>' + esc(termHeading(d)) + '</b></div>' +
+    '<div>' + termInfo(d).map(function (x) { return '<b>' + x[0] + '</b> ' + esc(x[1]); }).join(' &nbsp; ') + '</div>' +
+    '<table class="grid"><colgroup>' + w.map(function (x) { return '<col style="width:' + x + '%">'; }).join('') + '</colgroup><tr>' + TERM_HEAD.map(function (x) { return '<th class="c b">' + x + '</th>'; }).join('') + '</tr>' +
+    t.rows.map(function (r) { return '<tr>' + termCells(r).map(function (v, i) { return '<td class="' + (i > 1 ? 'c' : '') + '">' + esc(v) + '</td>'; }).join('') + '</tr>'; }).join('') +
+    '<tr><td colspan="2" class="c b">รวม</td>' + [credit(t.registered), t.full, t.avg, t.got, ''].map(function (v) { return '<td class="c b">' + esc(v) + '</td>'; }).join('') + '</tr></table>' +
+    (d.summary.incomplete ? '<div style="font-size:12pt">' + esc(legend(d)) + '</div>' : '') + '<div class="foot"><table class="grid">' + termSummary(d).map(function (x) { return x[1] === null ? '<tr><td colspan="2" class="b">' + esc(x[0]) + '</td></tr>' :
+      '<tr><td style="white-space:pre-wrap">' + esc(x[0]) + '</td><td class="c" style="width:27%">' + esc(x[1] || '-') + '</td></tr>'; }).join('') + '</table><div class="sg">' +
+    termSigners(d).map(function (s) { return '<div>...........................................<br>' + (s.name ? '(' + esc(s.name) + ')' : '(...................................)') + '<br>' + s.pos + '</div>'; }).join('') + '</div></div>' +
+    '<div style="margin-top:4pt"><b>หมายเหตุ</b> <span id="pRemark">-</span></div>';
+}
+
+/** ตัวอย่างบนหน้าจอ (ฉบับร่าง ไม่มีเลขที่และลายมือชื่อ) */
+function paperHtml(d) {
+  if (d.term) return termPaperHtml(d);
+  var h = '<div class="wm"><span>ฉบับร่าง</span></div><div class="hd"><span></span><div class="c">' + (d.logo ? '<img class="logo" alt="ตราโรงเรียน" src="' + esc(d.logo) + '">' : '') + '</div><div class="r">ฉบับร่าง</div></div>' +
+    '<div class="c"><h3>' + esc(d.school.name || '(ยังไม่ได้ตั้งชื่อสถานศึกษา)') + '</h3>' + esc(schoolLine(d)) + '<h3>' + esc(d.title) + '</h3></div><table class="info">' +
+    infoRows(d).map(function (r) { return '<tr><td><b>' + r[0] + '</b> ' + esc(r[1]) + '</td><td><b>' + r[2] + '</b> ' + esc(r[3]) + '</td></tr>'; }).join('') + '</table>';
+  h += d.years.map(function (y) {
+    var a = y.terms[0], b = y.terms[1], n = Math.max(a.rows.length, b.rows.length), out = '';
+    function half(r) { return r ? '<td>' + esc(r.code) + '</td><td>' + esc(r.name) + '</td><td class="c">' + credit(r.credit) + '</td><td class="c">' + esc(r.grade) + '</td>' : '<td></td><td></td><td></td><td></td>'; }
+    for (var i = 0; i < n; i++) out += '<tr>' + half(a.rows[i]) + half(b.rows[i]) + '</tr>';
+    var head = '<th class="c b">รหัสวิชา</th><th class="c b">รายวิชา</th><th class="c b">นก.</th><th class="c b">ผล</th>';
+    return '<table class="grid yr"><colgroup><col style="width:10%"><col style="width:27%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:10%"><col style="width:27%"><col style="width:6.5%"><col style="width:6.5%"></colgroup>' +
+      '<tr><th colspan="8" class="c b">ปีการศึกษา ' + esc(y.year) + '  ชั้น' + esc(thaiClass(y.class_level)) + '</th></tr><tr><th colspan="4" class="c b">ภาคเรียนที่ 1</th><th colspan="4" class="c b">ภาคเรียนที่ 2</th></tr><tr>' + head + head + '</tr>' + out +
+      '<tr>' + [a, b].map(function (t) { return '<td colspan="2" class="r b">รวมหน่วยกิต / GPA</td><td class="c b">' + (t.rows.length ? credit(t.registered) : '') + '</td><td class="c b">' + esc(t.gpa) + '</td>'; }).join('') + '</tr></table>';
+  }).join('');
+  h += '<table class="grid yr"><tr>' + summaryRow(d).map(function (x) { return '<td class="c"><span class="b">' + x[0] + '</span> ' + esc(x[1]) + '</td>'; }).join('') + '</tr></table>' +
+    '<div style="font-size:12pt">' + esc(legend(d)) + '</div><div style="margin-top:6pt"><b>หมายเหตุ</b> <span id="pRemark">-</span></div><div class="sign">' +
+    signers(d).map(function (s) { return '<div>ลงชื่อ.....................................<br>' + (s.name ? '(' + esc(s.name) + ')' : BLANK_NAME) + '<br>' + s.pos + '</div>'; }).join('') + '</div>';
+  return h;
+}
+
+// ---------- สร้าง PDF ----------
+var pdfReady = null;
+function loadPdfKit() {
+  if (pdfReady) return pdfReady;
+  busy('กำลังเตรียมฟอนต์และตัวสร้าง PDF');
+  pdfReady = Promise.all([
+    new Promise(function (ok, no) {
+      var s = document.createElement('script');
+      s.src = CDN + 'pdfmake@0.2.20/build/pdfmake.min.js'; s.integrity = PDFMAKE_SRI; s.crossOrigin = 'anonymous';
+      s.onload = ok; s.onerror = function () { no(new Error('โหลดตัวสร้าง PDF ไม่ได้ กรุณาตรวจอินเทอร์เน็ต')); };
+      document.head.appendChild(s);
+    }), getFont('normal', '400'), getFont('bold', '700')
+  ]).then(function (r) { idle(); return { 'n.ttf': r[1], 'b.ttf': r[2] }; }, function (e) { idle(); pdfReady = null; throw e; });
+  return pdfReady;
+}
+function getFont(kind, weight) {
+  return fetch(FONT_URL[kind]).then(function (r) { if (!r.ok) throw new Error('โหลดฟอนต์ TH Sarabun ไม่ได้'); return r.arrayBuffer(); }).then(function (buf) {
+    // ลงทะเบียนฟอนต์ตัวเดียวกันไว้วัดความกว้างสำหรับตัดบรรทัด
+    var face = new FontFace('PP5Measure', buf.slice(0), { weight: weight });
+    return face.load().then(function () {
+      document.fonts.add(face);
+      var b = new Uint8Array(buf), s = '';
+      for (var i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+      return btoa(s);
+    });
+  });
+}
+
+/** ญ/ฐ ที่มีสระล่างต้องใช้รูปอักษรไม่มีเชิง (อยู่ในช่วงอักษรพิเศษของฟอนต์ TH Sarabun) */
+function thaiGlyph(s) { return String(s === null || s === undefined ? '' : s).replace(/ญ(?=[\u0E38-\u0E3A])/g, '\uF70F').replace(/ฐ(?=[\u0E38-\u0E3A])/g, '\uF700'); }
+
+var measureCtx = null;
+/** ตัดบรรทัดตามคำไทย เพราะ pdfmake ตัดได้เฉพาะที่ช่องว่างหรือกลางคำ */
+function wrapThai(text, width, size, bold) {
+  text = String(text || '');
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  measureCtx.font = (bold ? '700 ' : '400 ') + (size * 10) + 'px PP5Measure';
+  function w(s) { return measureCtx.measureText(s).width / 10; }
+  if (w(text) <= width || typeof Intl === 'undefined' || !Intl.Segmenter) return thaiGlyph(text);
+  var lines = [], line = '', words = [];
+  Array.from(new Intl.Segmenter('th', { granularity: 'word' }).segment(text)).forEach(function (p) {
+    // ช่องว่าง ตัวเลข และวรรคตอนปิดให้ติดกับคำหน้า เลขท้ายชื่อวิชาจะได้ไม่ตกบรรทัดตัวเดียว
+    if (words.length && /^[\s\d.,)\]"ๆฯ]+$/.test(p.segment)) words[words.length - 1] += p.segment; else words.push(p.segment);
+  });
+  words.forEach(function (word) {
+    if (line && w(line + word.replace(/\s+$/, '')) > width) { lines.push(line.replace(/\s+$/, '')); line = word; }
+    else line += word;
+  });
+  lines.push(line);
+  return thaiGlyph(lines.join('\n'));
+}
+
+/** เนื้อหาแบบรายภาคเรียน จัดให้พอดีหนึ่งหน้าเมื่อมีไม่เกินประมาณ 15 รายวิชา */
+function termPdfContent(d, t, thin, W) {
+  var T = d.term, NAME = 168, L = 212;
+  function th(x) { return { text: x, bold: true, alignment: 'center', fillColor: '#eeeeee' }; }
+  var body = [TERM_HEAD.map(th)].concat(T.rows.map(function (r) {
+    return termCells(r).map(function (v, i) { return i === 1 ? { text: wrapThai(v, NAME * 0.97, 14) } : t(String(v), { alignment: i ? 'center' : 'left' }); });
+  }));
+  body.push([{ text: 'รวม', bold: true, alignment: 'center', colSpan: 2 }, ''].concat([credit(T.registered), T.full, T.avg, T.got, ''].map(function (v) { return { text: String(v), bold: true, alignment: 'center' }; })));
+  var left = termSummary(d).map(function (x) {
+    return x[1] === null ? [{ text: x[0], bold: true, colSpan: 2 }, ''] : [{ text: wrapThai(x[0].trim(), L - 60 - (/^ /.test(x[0]) ? 12 : 0), 14), margin: [/^ /.test(x[0]) ? 12 : 0, 0, 0, 0] }, { text: x[1] || '-', alignment: 'center' }];
+  });
+  var sg = d.signers.map(function (s) {
+    return { alignment: 'center', stack: [
+      s.img ? { image: s.img, width: s.w * 0.7, height: s.h * 0.7, alignment: 'center', margin: [0, 29 - s.h * 0.7, 0, 0] } : { text: '', margin: [0, 29, 0, 0] },
+      { text: '..............................................', margin: [0, -5, 0, 0] }, t(s.name ? '(' + s.name + ')' : '(........................................)'), s.pos] };
+  }), rows = [];
+  for (var i = 0; i < sg.length; i += 2) rows.push([sg[i], sg[i + 1] || '']);
+  return [
+    { columns: [{ width: '*', text: '' }, d.logo ? { width: 90, image: d.logo, fit: [90, 45], alignment: 'center' } : { width: 90, text: '' }, { width: '*', text: thaiGlyph(d.document_no), alignment: 'right' }] },
+    t(d.school.name, { fontSize: 18, bold: true, alignment: 'center' }),
+    { text: wrapThai(d.school.affiliation || schoolLine(d), W * 0.96, 14), alignment: 'center' },
+    t(d.title, { fontSize: 18, bold: true, alignment: 'center' }),
+    t(termHeading(d), { bold: true, alignment: 'center', margin: [0, 0, 0, 3] }),
+    { columns: termInfo(d).map(function (x, i) { return { width: i ? 'auto' : '*', text: [{ text: x[0] + ' ', bold: true }, thaiGlyph(x[1])] }; }), columnGap: 10, margin: [0, 0, 0, 3] },
+    { table: { headerRows: 1, dontBreakRows: true, widths: [46, NAME, 42, 46, 42, 50, '*'], body: body }, layout: thin },
+    d.summary.incomplete ? t(legend(d), { fontSize: 12 }) : '',
+    { unbreakable: true, margin: [0, 5, 0, 0], stack: [
+      { columns: [{ width: L, table: { widths: ['*', 42], body: left }, layout: thin }, { width: '*', table: { widths: ['*', '*'], body: rows }, layout: { defaultBorder: false, hLineWidth: function () { return 0; }, vLineWidth: function () { return 0; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 0; } } }] },
+      { columns: [{ width: 50, text: 'หมายเหตุ', bold: true }, { width: '*', text: wrapThai(d.remark || '-', W - 60, 14) }], margin: [0, 4, 0, 0] },
+      t('ออกให้ ณ วันที่ ' + thaiDate(d.issue_date), { alignment: 'right' })
+    ] }
+  ];
+}
+
+/** นิยามเอกสาร A4: ขอบซ้าย 2 ซม. บน 2.5 ซม. ขวา/ล่าง 1.5 ซม. ตัวอักษร 14 pt */
+function pdfDefinition(d) {
+  var CM = 28.3465, W = 595.28 - 3.5 * CM, NAME_W = 136;
+  function t(text, o) { o = o || {}; o.text = thaiGlyph(text); return o; }
+  function pair(label, value) { return { text: [{ text: thaiGlyph(label) + '  ', bold: true }, thaiGlyph(value)] }; }
+  var thin = { hLineWidth: function () { return 0.6; }, vLineWidth: function () { return 0.6; }, paddingLeft: function () { return 3; }, paddingRight: function () { return 3; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 1; } };
+  var content = [
+    { columns: [{ width: '*', text: '' }, d.logo ? { width: 100, image: d.logo, fit: [100, 57], alignment: 'center' } : { width: 100, text: '' }, { width: '*', text: thaiGlyph(d.document_no), alignment: 'right' }] },
+    t(d.school.name, { fontSize: 18, bold: true, alignment: 'center' }),
+    { text: wrapThai(schoolLine(d), W * 0.96, 14), alignment: 'center' },
+    t(d.title, { fontSize: 18, bold: true, alignment: 'center', margin: [0, 2, 0, 4] }),
+    { table: { widths: ['*', '*'], body: infoRows(d).map(function (r) { return [pair(r[0], r[1]), pair(r[2], r[3])]; }) },
+      layout: { hLineWidth: function (i, n) { return i === 0 || i === n.table.body.length ? 0.6 : 0; }, vLineWidth: function (i) { return i === 1 ? 0 : 0.6; }, paddingTop: function () { return 0; }, paddingBottom: function () { return 1; } } }
+  ];
+  if (d.term) content = termPdfContent(d, t, thin, W);
+  d.years.forEach(function (y) {
+    var a = y.terms[0], b = y.terms[1], n = Math.max(a.rows.length, b.rows.length), body = [], i;
+    function hd(x, span) { return { text: x, bold: true, alignment: 'center', colSpan: span || 1, fillColor: '#eeeeee' }; }
+    function half(r) {
+      return r ? [t(r.code), { text: wrapThai(r.name, NAME_W * 0.97, 14) }, t(credit(r.credit), { alignment: 'center' }), t(r.grade, { alignment: 'center' })] : ['', '', '', ''];
+    }
+    function foot(x) { return [{ text: 'รวมหน่วยกิต / GPA', bold: true, colSpan: 2, alignment: 'right' }, '', { text: x.rows.length ? credit(x.registered) : '', bold: true, alignment: 'center' }, { text: x.gpa, bold: true, alignment: 'center' }]; }
+    body.push([hd('ปีการศึกษา ' + y.year + '  ชั้น' + thaiClass(y.class_level), 8), '', '', '', '', '', '', '']);
+    body.push([hd('ภาคเรียนที่ 1', 4), '', '', '', hd('ภาคเรียนที่ 2', 4), '', '', '']);
+    var h = [hd('รหัสวิชา'), hd('รายวิชา'), hd('นก.'), hd('ผล')];
+    body.push(h.concat([hd('รหัสวิชา'), hd('รายวิชา'), hd('นก.'), hd('ผล')]));
+    for (i = 0; i < n; i++) body.push(half(a.rows[i]).concat(half(b.rows[i])));
+    body.push(foot(a).concat(foot(b)));
+    // ปีที่มีวิชามากจนเกือบเต็มหน้าให้ข้ามหน้าได้ โดยพิมพ์หัวตารางซ้ำ
+    content.push({ unbreakable: n <= 18, table: { headerRows: 3, dontBreakRows: true, widths: [44, NAME_W, 21, '*', 44, NAME_W, 21, '*'], body: body }, layout: thin, margin: [0, 7, 0, 0] });
+  });
+  if (!d.term) content.push({ unbreakable: true, stack: [
+    { table: { widths: ['*', '*', '*'], body: [summaryRow(d).map(function (x) { return { text: [{ text: x[0] + '  ', bold: true }, x[1]], alignment: 'center' }; })] }, layout: thin, margin: [0, 7, 0, 2] },
+    t(legend(d), { fontSize: 12 }),
+    { columns: [{ width: 50, text: 'หมายเหตุ', bold: true }, { width: '*', text: wrapThai(d.remark || '-', W - 60, 14) }], margin: [0, 5, 0, 0] },
+    t('ออกให้ ณ วันที่ ' + thaiDate(d.issue_date), { alignment: 'center', margin: [0, 8, 0, 4] }),
+    { columns: d.signers.map(function (s) {
+      return { width: '*', alignment: 'center', stack: [
+        s.img ? { image: s.img, width: s.w, height: s.h, alignment: 'center', margin: [0, 42 - s.h, 0, 0] } : { text: '', margin: [0, 42, 0, 0] },
+        { text: 'ลงชื่อ...................................................', margin: [0, -5, 0, 0] }, t(s.name ? '(' + s.name + ')' : BLANK_NAME), s.pos] };
+    }) }
+  ] });
+  return {
+    version: '1.7', pageSize: 'A4', pageOrientation: 'portrait', pageMargins: [2 * CM, 2.5 * CM, 1.5 * CM, 1.5 * CM],
+    info: { title: d.title + ' ' + d.document_no, author: d.school.name },
+    // ล็อกไฟล์: เปิดและพิมพ์ได้ แต่แก้ไขหรือคัดลอกไม่ได้ รหัสเจ้าของสุ่มแล้วทิ้ง
+    ownerPassword: randomKey(), permissions: { printing: 'highResolution', modifying: false, copying: false, annotating: false, fillingForms: false, contentAccessibility: true, documentAssembly: false },
+    defaultStyle: { font: 'THSarabun', fontSize: 14, lineHeight: 0.86 },
+    watermark: { text: thaiGlyph(d.watermark), opacity: 0.08, bold: true, color: 'black' },
+    header: function (p) { return p > 1 ? { columns: [thaiGlyph(d.student.name) + '  ' + d.student.id, { text: thaiGlyph(d.document_no), alignment: 'right' }], margin: [2 * CM, 1.5 * CM, 1.5 * CM, 0] } : null; },
+    footer: function (p, n) { return { text: 'หน้า ' + p + ' / ' + n, alignment: 'right', fontSize: 12, margin: [0, 10, 1.5 * CM, 0] }; },
+    content: content
+  };
+}
+function randomKey() { var a = new Uint8Array(24), s = ''; crypto.getRandomValues(a); for (var i = 0; i < a.length; i++) s += ('0' + a[i].toString(16)).slice(-2); return s; }
+
+/** ย่อลายมือชื่อให้อยู่ในกรอบ 120x40 pt และวางชิดเส้นลงชื่อ */
+function fitSigners(d) {
+  return Promise.all((d.term ? termSigners(d) : signers(d)).map(function (s) {
+    if (!s.img) return s;
+    return new Promise(function (ok, bad) {
+      var im = new Image();
+      im.onload = function () { var k = Math.min(120 / im.naturalWidth, 40 / im.naturalHeight); s.w = im.naturalWidth * k; s.h = im.naturalHeight * k; ok(s); };
+      im.onerror = function () { bad(new Error('ไฟล์ลายมือชื่อ' + s.pos + 'เสียหาย')); };
+      im.src = s.img;
+    });
+  })).then(function (list) { d.signers = list; return d; });
+}
+
+/** สร้าง PDF จากสำเนาข้อมูลที่ server เก็บไว้ แล้วส่งกลับไปเก็บเป็นต้นฉบับ */
+function makePdf(no) {
+  return Promise.all([loadPdfKit(), callServer('docRender', { document_no: no }, 'กำลังเตรียมเอกสาร').then(fitSigners)]).then(function (r) {
+    busy('กำลังสร้าง PDF');
+    return new Promise(function (ok, bad) {
+      // ข้อผิดพลาดภายใน pdfmake (เช่น รูปเสีย) อาจไม่ถูกส่งออกมา จึงกำหนดเวลารอไว้
+      setTimeout(function () { bad(new Error('สร้าง PDF ไม่สำเร็จ กรุณาตรวจไฟล์ตราโรงเรียนและลายมือชื่อ')); }, 60000);
+      try {
+        pdfMake.createPdf(pdfDefinition(r[1]), null, { THSarabun: { normal: 'n.ttf', bold: 'b.ttf' } }, r[0]).getBase64(ok);
+      } catch (e) { bad(e); }
+    }).then(function (b64) { idle(); return b64; }, function (e) { idle(); throw e; });
+  }).then(function (b64) { return callServer('docSavePdf', { document_no: no, pdf: b64 }, 'กำลังเก็บต้นฉบับ'); });
+}
+
+// ---------- ทะเบียนเอกสาร ----------
+function pageIssued() {
+  load('issued', 'ทะเบียนเอกสาร', callServer('docList'), function (all) {
+    $('page').innerHTML = '<h1>ทะเบียนเอกสาร</h1><div class="bar"><div class="grow"><label for="iq">ค้นหา</label><input class="form-control" id="iq" type="search" placeholder="เลขที่ รหัส หรือชื่อนักเรียน"></div></div><div class="panel flush" id="tb"></div>';
+    function draw() {
+      var q = $('iq').value.trim(), rows = all.filter(function (d) { return !q || (d.document_no + ' ' + d.student_id + ' ' + d.name).indexOf(q) >= 0; });
+      $('tb').innerHTML = table([{ h: 'เลขที่', k: 'document_no' }, { h: 'นักเรียน', f: function (d) { return esc(d.student_id + ' ' + d.name); } }, { h: 'ห้อง', k: 'room' }, { h: 'แบบ', f: function (d) { return esc(d.form + (d.form === 'สะสม' ? ' ถึงปี ' : '/') + d.academic_year); } },
+        { h: 'วันที่ออก', f: function (d) { return esc(thaiDate(d.issue_date)); } }, { h: 'พิมพ์/ดาวน์โหลด (ครั้ง)', cls: 'num', k: 'print_count' },
+        { h: '', cls: 'act', f: function (d) { return !canIssue() ? '' : d.has_pdf ? btn('print', 'เปิดเพื่อพิมพ์', 'primary') + btn('down', 'ดาวน์โหลด') : btn('make', 'สร้าง PDF', 'warning'); } }],
+        rows, all.length ? 'ไม่พบเอกสารตามคำค้น' : 'ยังไม่มีเอกสารที่ออกเลขที่');
+      onAct($('tb'), rows, {
+        make: function (d) { makePdf(d.document_no).then(function () { toast('สร้าง PDF แล้ว'); pageIssued(); }).catch(fail); },
+        print: function (d) { getPdf(d, 'print'); }, down: function (d) { getPdf(d, 'download'); }
+      });
+    }
+    $('iq').oninput = draw; draw();
+  });
+}
+function getPdf(d, mode) {
+  // เปิดแท็บก่อนเรียก server มิฉะนั้นเบราว์เซอร์จะบล็อกป๊อปอัป
+  var win = mode === 'print' ? window.open('', '_blank') : null;
+  if (mode === 'print' && !win) { toast('เบราว์เซอร์บล็อกหน้าต่างใหม่ กรุณาอนุญาตป๊อปอัป หรือใช้ปุ่มดาวน์โหลด', true); return; }
+  callServer('docPrint', { document_no: d.document_no, mode: mode }, 'กำลังเปิดเอกสาร').then(function (r) {
+    var bin = atob(r.pdf), a = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) a[i] = bin.charCodeAt(i);
+    var url = URL.createObjectURL(new Blob([a], { type: 'application/pdf' }));
+    if (win) win.location.href = url;
+    else { var l = document.createElement('a'); l.href = url; l.download = r.filename; l.target = '_self'; document.body.appendChild(l); l.click(); l.remove(); }
+    setTimeout(function () { URL.revokeObjectURL(url); }, 600000);
+    pageIssued();
+  }).catch(function (e) { if (win) win.close(); fail(e); });
+}
+</script>

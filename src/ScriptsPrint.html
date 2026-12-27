@@ -1,0 +1,185 @@
+<script>
+/* ScriptsPrint.html — พิมพ์ ปพ.5 สมุดบันทึกผลการเรียนรายวิชา (ES5) */
+var P5 = { teacher: '', typed: null, head: '', extra: false };   // ชื่อผู้ลงนามที่กรอกไว้ ใช้ต่อเมื่อเปลี่ยนห้องหรือวิชา
+var P5_SECTIONS = [['cover', 'ปกและสรุปผล'], ['attend', 'เวลาเรียน'], ['scores', 'คะแนน'], ['inds', 'ตัวชี้วัด'], ['quality', 'คุณลักษณะ อ่านฯ สมรรถนะ']];
+
+function printView(box, key) {
+  var stamp = JSON.stringify(key);
+  box.setAttribute('data-key', stamp); box.oninput = box.onchange = box.onclick = null;
+  box.innerHTML = '<div class="empty">กำลังเตรียมเอกสาร</div>';
+  callServer('bookReport', key).then(function (b) {
+    if (S.page !== 'book' || BK.tab !== 'print' || box.getAttribute('data-key') !== stamp) return;
+    drawPrint(box, b, key);
+  }).catch(function (e) { if (S.page === 'book' && BK.tab === 'print') box.innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; });
+}
+
+function drawPrint(box, b, key) {
+  if (!b.rows.length) { box.innerHTML = '<div class="panel empty">ไม่มีนักเรียนที่กำลังศึกษาในห้องนี้</div>'; return; }
+  // ใช้ครูผู้สอนที่ผู้ดูแลกำหนดก่อน ถ้าไม่มีใช้ชื่อที่กรอกล่าสุดหรือชื่อครูที่เข้าระบบ
+  if (P5.typed === null) P5.typed = S.user.role === 'Teacher' ? S.user.fullname : '';
+  P5.teacher = b.teachers[0] || P5.typed;
+  // ปพ.5 แสดงเฉพาะวันเรียนที่กำหนดของวิชา วันนอกกำหนด (เช่น สอนชดเชย) เลือกรวมได้
+  var allSessions = b.all_sessions = b.all_sessions || b.sessions, days = classDates(b.schedule);
+  var inPlan = b.schedule.exists ? allSessions.filter(function (s) { return days.indexOf(s.date) >= 0; }) : allSessions;
+  var outside = allSessions.length - inPlan.length, today = b.today, done = {};
+  allSessions.forEach(function (s) { done[s.date] = true; });
+  var pending = days.filter(function (x) { return x <= today && !done[x]; }).length;
+  b.sessions = P5.extra ? allSessions : inPlan;
+  var has = { cover: true, attend: b.sessions.length > 0, scores: b.rows.some(function (r) { return r.result.total !== '' || r.result.grade; }) || b.plan.items.length > 0,
+    inds: b.plan.indicators.length > 0, quality: b.rows.some(function (r) { return r.character.join('') + r.reading.join('') + r.competency.join('') !== ''; }) };
+  var warn = [], noGrade = b.rows.filter(function (r) { return !r.result.grade; }).length;
+  if (noGrade) warn.push('ยังไม่มีผลการเรียน ' + noGrade + ' คน');
+  if (!b.homeroom.length) warn.push('ยังไม่ได้กำหนดครูประจำชั้น');
+  if (!b.schedule.exists) warn.push('ยังไม่ได้กำหนดวันเรียน จึงแสดงทุกวันที่บันทึกไว้');
+  if (!has.attend) warn.push('ยังไม่ได้บันทึกเวลาเรียนของวิชานี้');
+  else if (pending) warn.push('มีวันเรียนที่ยังไม่บันทึกเวลาเรียน ' + pending + ' ครั้ง');
+  if (!has.inds) warn.push('ยังไม่ได้กำหนดตัวชี้วัด');
+  if (!has.quality) warn.push('ยังไม่ได้ประเมินคุณลักษณะฯ การอ่านฯ และสมรรถนะ');
+  box.innerHTML = '<div class="no-print">' + (warn.length ? '<div class="alert alert-warning">' + warn.map(esc).join(', ') + '</div>' : '') +
+    '<div class="bar"><div class="grow"><label for="p5t">ชื่อครูผู้สอน</label><input class="form-control" id="p5t" maxlength="100" value="' + esc(P5.teacher) + '"></div>' +
+    '<div class="grow"><label for="p5h">ชื่อหัวหน้ากลุ่มสาระการเรียนรู้</label><input class="form-control" id="p5h" maxlength="100" value="' + esc(P5.head) + '"></div>' +
+    '<button type="button" class="btn btn-primary" id="p5print">พิมพ์ ปพ.5</button></div>' +
+    '<div class="chips mb-3" role="group" aria-label="ส่วนที่ต้องการพิมพ์">' + P5_SECTIONS.map(function (s) {
+      return '<label><input type="checkbox" data-sec="' + s[0] + '"' + (has[s[0]] ? ' checked' : ' disabled') + '> ' + s[1] + (has[s[0]] ? '' : ' (ยังไม่มีข้อมูล)') + '</label>'; }).join('') +
+    (outside ? '<label><input type="checkbox" id="p5extra"' + (P5.extra ? ' checked' : '') + '> รวมวันที่บันทึกนอกวันเรียนที่กำหนด ' + outside + ' ครั้ง (เช่น สอนชดเชย)</label>' : '') +
+    '</div><p class="text-secondary">ตอนพิมพ์เลือกกระดาษ A4 แนวตั้ง และ Scale 100% ถ้าต้องการไฟล์ PDF ให้เลือกปลายทางเป็น “บันทึกเป็น PDF”</p></div>' +
+    '<div class="paper-scroll" id="p5out"></div>';
+  function draw() {
+    var on = box.querySelectorAll('[data-sec]:checked'), html = '';
+    for (var i = 0; i < on.length; i++) html += { cover: p5Cover, attend: p5Attend, scores: p5Scores, inds: p5Inds, quality: p5Quality }[on[i].getAttribute('data-sec')](b, key);
+    $('p5out').innerHTML = html;
+    $('p5print').disabled = !on.length;
+  }
+  $('p5t').oninput = function () { P5.teacher = this.value.trim(); if (!b.teachers.length) P5.typed = P5.teacher; draw(); };
+  $('p5h').oninput = function () { P5.head = this.value.trim(); draw(); };
+  box.onchange = function (e) {
+    if (e.target.id === 'p5extra') { P5.extra = e.target.checked; drawPrint(box, b, key); return; }
+    if (e.target.hasAttribute('data-sec')) draw();
+  };
+  $('p5print').onclick = function () {
+    window.print();
+    callServer('bookPrinted', key, 'กำลังบันทึกประวัติ').catch(fail);
+  };
+  draw();
+}
+
+// ---------- ส่วนประกอบร่วม ----------
+function p5Page(html) { return '<div class="paper p5">' + html + '</div>'; }
+function p5Head(b, key, title, note) {
+  return '<b>' + esc(title) + '</b><br>' + esc(b.subject.subject_code + ' ' + b.subject.subject_name + '  ชั้น' + thaiClass(key.class_level) + '/' + key.room +
+    '  ภาคเรียนที่ ' + key.semester + '  ปีการศึกษา ' + key.academic_year) + (note ? '<br><small>' + esc(note) + '</small>' : '');
+}
+/** แบ่งคอลัมน์ที่เกินความกว้างกระดาษเป็นหลายหน้า และเผื่อที่ให้คอลัมน์สรุปในหน้าสุดท้าย */
+function p5Chunks(list, size, tail) {
+  var out = [];
+  for (var i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  if (!out.length || out[out.length - 1].length + tail > size) out.push([]);
+  return out;
+}
+/**
+ * ตารางรายชื่อ cols = [{h, sub, w, v(row)=>ข้อความ, b: ตัวหนา, up: หัวตั้ง}] w = มม.
+ * แถวหัวเรื่องอยู่ใน thead จึงพิมพ์ซ้ำทุกหน้าเมื่อนักเรียนเกินหนึ่งหน้า
+ */
+function p5Table(head, rows, cols, foot) {
+  var n = cols.length + 3, groups = [];
+  // แถวกลุ่ม เช่น ช่วงคะแนน รวมคอลัมน์ที่ติดกันและอยู่กลุ่มเดียวกัน
+  cols.forEach(function (c) { var g = groups[groups.length - 1]; if (g && g.t === (c.grp || '')) g.n++; else groups.push({ t: c.grp || '', n: 1 }); });
+  var grpRow = cols.some(function (c) { return c.grp; }) ? '<tr><th colspan="3"></th>' + groups.map(function (g) { return '<th colspan="' + g.n + '">' + esc(g.t) + '</th>'; }).join('') + '<th class="pad"></th></tr>' : '';
+  return '<table class="grid fix"><colgroup><col style="width:7mm"><col style="width:14mm"><col style="width:47mm">' + cols.map(function (c) { return '<col style="width:' + c.w + 'mm">'; }).join('') + '<col></colgroup><thead><tr><th class="ttl" colspan="' + (n + 1) + '">' + head + '</th></tr>' + grpRow + '<tr><th>ที่</th><th>รหัส</th><th>ชื่อ-สกุล</th>' +
+    cols.map(function (c) { return '<th>' + (c.up ? '<span class="up">' + esc(cutText(c.h, 24)) + '</span>' : esc(c.h)) + (c.sub === undefined ? '' : '<br>' + esc(c.sub)) + '</th>'; }).join('') + '<th class="pad"></th></tr></thead><tbody>' +
+    rows.map(function (r, i) { return '<tr><td class="c">' + (i + 1) + '</td><td class="c">' + esc(r.student_id) + '</td><td class="nm">' + esc(r.name) + '</td>' +
+      cols.map(function (c) { return '<td class="c' + (c.b ? ' b' : '') + '">' + esc(c.v(r)) + '</td>'; }).join('') + '<td class="pad"></td></tr>'; }).join('') +
+    (foot || []).map(function (f) { return '<tr><td colspan="3" class="r b">' + esc(f.h) + '</td>' + cols.map(function (c) { return '<td class="c">' + esc(f.v(c)) + '</td>'; }).join('') + '<td class="pad"></td></tr>'; }).join('') + '</tbody></table>';
+}
+function cutText(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function p5Mean(c, rows) {
+  var a = rows.map(function (r) { return c.v(r); }).filter(function (v) { return v !== '' && !isNaN(Number(v)); });
+  return a.length ? (a.reduce(function (t, v) { return t + Number(v); }, 0) / a.length).toFixed(2) : '';
+}
+function indOf(r, id) { return r.inds[id] || r.inds_auto[id] || ''; }
+
+// ---------- ปกและสรุปผล ----------
+function p5Cover(b, key) {
+  var s = b.subject, n = b.rows.length, sc = b.school, count = {}, none = 0;
+  b.rows.forEach(function (r) { if (r.result.grade) count[r.result.grade] = (count[r.result.grade] || 0) + 1; else none++; });
+  function pc(x) { return n ? (x / n * 100).toFixed(2) : '0.00'; }
+  var gv = b.grade_values.slice(), all = gv.map(function (g) { return { h: g, n: count[g] || 0 }; }).concat([{ h: 'ยังไม่มีผล', n: none }]);
+  var gpaRows = b.rows.filter(function (r) { return r.result.grade !== '' && !isNaN(Number(r.result.grade)); });
+  var mean = gpaRows.length ? (gpaRows.reduce(function (t, r) { return t + Number(r.result.grade); }, 0) / gpaRows.length).toFixed(2) : '-';
+  var kinds = ['character', 'reading', 'competency'].map(function (k) {
+    var d = b.defs[k], c = [0, 0, 0, 0], miss = 0;
+    b.rows.forEach(function (r) { var m = modeHigh(r[k]); if (m === '') miss++; else c[+m]++; });
+    return '<tr><td>' + esc(d.label) + '</td>' + [3, 2, 1, 0].map(function (i) { return '<td class="c">' + esc(d.levels[i]) + ' ' + c[i] + '</td>'; }).join('') + '<td class="c">' + miss + '</td></tr>';
+  }).join('');
+  function line(k, v) { return '<div><b>' + k + '</b> ' + esc(v || '-') + '</div>'; }
+  function sign(name, pos) { return '<div>ลงชื่อ ........................................<br>(' + (esc(name) || '..............................................') + ')<br>' + pos + '</div>'; }
+  var w = b.plan.weights, direct = !b.plan.items.length;
+  return p5Page('<div class="c">' + (sc.logo ? '<img class="logo" alt="" src="' + sc.logo + '">' : '') + '<h3>แบบบันทึกผลการพัฒนาคุณภาพผู้เรียน (ปพ.5)</h3><b>' + esc(sc.name) + '</b><br>' + esc(sc.affiliation || [sc.address, sc.province].filter(Boolean).join('  ')) + '</div>' +
+    '<div class="inf">' + line('รหัสวิชา', s.subject_code) + line('รายวิชา', s.subject_name) + line('ชั้น', thaiClass(key.class_level) + '/' + key.room) + line('หน่วยกิต', Number(s.credit).toFixed(1)) +
+    line('ภาคเรียนที่', key.semester + '  ปีการศึกษา ' + key.academic_year) + line('จำนวนนักเรียน', n + ' คน') + line('ครูผู้สอน', P5.teacher === b.teachers[0] ? b.teachers.join(', ') : P5.teacher) + line('ครูประจำชั้น', b.homeroom.join(', ')) + (b.schedule.exists ? line('วันเรียน', daysText(b.schedule)) : '') +
+    (direct ? '' : line('สัดส่วนคะแนน', 'ระหว่างภาค ' + Math.round((w.before + w.mid + w.after) * 100) / 100 + ' : ปลายภาค ' + w.final)) + '</div>' +
+    '<table class="grid"><tr><td class="b">ผลการเรียน</td>' + all.map(function (g) { return '<td class="c b">' + g.h + '</td>'; }).join('') + '</tr><tr><td>จำนวน (คน)</td>' + all.map(function (g) { return '<td class="c">' + g.n + '</td>'; }).join('') +
+    '</tr><tr><td>ร้อยละ</td>' + all.map(function (g) { return '<td class="c">' + pc(g.n) + '</td>'; }).join('') + '</tr></table><div>ผลการเรียนเฉลี่ยของห้อง (ไม่รวม ร และ มส) <b>' + mean + '</b></div>' +
+    '<table class="grid"><tr><td class="b">ผลการประเมิน (จำนวนคน)</td><td colspan="4" class="c b">ระดับคุณภาพ</td><td class="c b">ยังไม่ประเมิน</td></tr>' + kinds + '</table>' +
+    '<div class="sg">' + sign(P5.teacher, 'ครูผู้สอน') + sign(P5.head, 'หัวหน้ากลุ่มสาระการเรียนรู้') + sign(sc.academic_head, 'หัวหน้างานวิชาการ') +
+    '<div>[&nbsp;&nbsp;] อนุมัติ&nbsp;&nbsp;&nbsp;&nbsp;[&nbsp;&nbsp;] ไม่อนุมัติ<br>ลงชื่อ ........................................<br>(' + (esc(sc.director) || '..............................................') + ')<br>ผู้อำนวยการสถานศึกษา<br>วันที่ ........../........../..........</div></div>');
+}
+
+// ---------- เวลาเรียน ----------
+var P5_MARK = { 'ป่วย': 'ป', 'ลา': 'ล', 'ขาด': 'ข', 'ไม่นับ': '-' };
+/** เวลาเรียนคิดจากวันที่แสดงในเอกสารเท่านั้น กติกาเดียวกับ attendStats_ ที่ server */
+function p5Stat(b, id) {
+  var full = 0, present = 0;
+  b.sessions.forEach(function (s) { var m = s.marks[id]; if (m === 'ไม่นับ') return; full += s.hours; if (!m) present += s.hours; });
+  return { full: full, present: present, percent: full ? (Math.floor(present / full * 10000 + 1e-9) / 100).toFixed(2) : '' };
+}
+function p5Attend(b, key) {
+  var stat = {};
+  b.rows.forEach(function (r) { stat[r.student_id] = p5Stat(b, r.student_id); });
+  var chunks = p5Chunks(b.sessions, 17, 5);
+  return chunks.map(function (list, i) {
+    var cols = list.map(function (s) { var d = s.date.split('-'); return { h: (+d[2]) + '/' + (+d[1]) + '/' + String(+d[0] + 543).slice(2), up: true, sub: s.hours, w: 6, v: function (r) { return P5_MARK[s.marks[r.student_id]] || '/'; } }; });
+    if (i === chunks.length - 1) cols = cols.concat([{ h: 'มา', w: 9, b: true, v: function (r) { return stat[r.student_id].present; } }, { h: 'เต็ม', w: 9, v: function (r) { return stat[r.student_id].full; } }, { h: 'ร้อยละ', w: 12, b: true, v: function (r) { return stat[r.student_id].percent; } }]);
+    return p5Page(p5Table(p5Head(b, key, 'บันทึกเวลาเรียน', '/ = มา  ป = ป่วย  ล = ลา  ข = ขาด  - = ไม่นับ   เลขใต้วันที่คือจำนวนชั่วโมง'), b.rows, cols));
+  }).join('');
+}
+
+// ---------- คะแนน ----------
+function p5Scores(b, key) {
+  var items = b.plan.items.slice().sort(function (x, y) { return CAT_KEYS.indexOf(x.cat) - CAT_KEYS.indexOf(y.cat); }), w = b.plan.weights;
+  var chunks = items.length ? p5Chunks(items, 12, 6) : [[]], direct = !items.length;
+  function res(f) { return function (r) { return r.result[f]; }; }
+  return chunks.map(function (list, i) {
+    var cols = list.map(function (it) { return { h: it.name, grp: { before: 'ก่อนกลางภาค', mid: 'กลาง', after: 'หลังกลางภาค', final: 'ปลาย' }[it.cat], up: true, sub: it.full, w: 8.5, v: function (r) { return r.scores[it.id] === undefined ? '' : r.scores[it.id]; } }; });
+    if (i === chunks.length - 1) cols = cols.concat([{ h: 'ระหว่างภาค', up: true, sub: direct ? undefined : Math.round((w.before + w.mid + w.after) * 100) / 100, w: 11, v: res('during') }, { h: 'ปลายภาค', up: true, sub: direct ? undefined : w.final, w: 11, v: res('final') },
+      { h: 'รวม', up: true, sub: 100, w: 12, b: true, v: res('total') }, { h: 'ผลการเรียน', up: true, w: 12, b: true, v: res('grade') }]);
+    return p5Page(p5Table(p5Head(b, key, 'บันทึกคะแนนและผลการเรียน', 'เลขใต้หัวตารางคือคะแนนเต็ม'), b.rows, cols, [{ h: 'เฉลี่ย', v: function (c) { return c.h === 'ผลการเรียน' ? '' : p5Mean(c, b.rows); } }]));
+  }).join('');
+}
+
+// ---------- ตัวชี้วัด ----------
+function p5Inds(b, key) {
+  var list = b.plan.indicators, chunks = p5Chunks(list, 14, 2);
+  function pass(id) { return b.rows.filter(function (r) { return indOf(r, id) === 'ผ'; }).length; }
+  var names = p5Page('<table class="grid"><thead><tr><th class="ttl" colspan="5">' + p5Head(b, key, 'ตัวชี้วัด') + '</th></tr><tr><th style="width:8mm">ที่</th><th style="width:28mm">รหัส</th><th>ข้อความ</th><th style="width:22mm">ประเภท</th><th style="width:20mm">ผ่าน (คน)</th></tr></thead><tbody>' + list.map(function (d, i) {
+    return '<tr><td class="c">' + (i + 1) + '</td><td>' + esc(d.code) + '</td><td>' + esc(d.name) + '</td><td class="c">' + esc(d.type) + '</td><td class="c">' + pass(d.id) + '/' + b.rows.length + '</td></tr>'; }).join('') + '</tbody></table>');
+  return names + chunks.map(function (part, i) {
+    var cols = part.map(function (d) { return { h: d.code, up: true, sub: list.indexOf(d) + 1, w: 7, v: function (r) { return indOf(r, d.id); } }; });
+    if (i === chunks.length - 1) cols.push({ h: 'สรุป', w: 12, b: true, v: function (r) {
+      var a = list.map(function (d) { return indOf(r, d.id); });
+      return a.indexOf('มผ') >= 0 ? 'มผ' : a.indexOf('') >= 0 ? '' : 'ผ'; } });
+    return p5Page(p5Table(p5Head(b, key, 'ผลการประเมินตัวชี้วัด', 'ผ = ผ่าน  มผ = ไม่ผ่าน   เลขใต้รหัสคือลำดับในรายการตัวชี้วัด'), b.rows, cols));
+  }).join('');
+}
+
+// ---------- คุณลักษณะ อ่านฯ สมรรถนะ ----------
+function p5Quality(b, key) {
+  var cols = [];
+  ['character', 'reading', 'competency'].forEach(function (k) {
+    b.defs[k].items.forEach(function (n, i) { cols.push({ h: n, grp: { character: 'คุณลักษณะอันพึงประสงค์', reading: 'การอ่านฯ', competency: 'สมรรถนะ' }[k], up: true, w: 4.6, v: function (r) { return r[k][i]; } }); });
+    cols.push({ h: 'สรุป', grp: { character: 'คุณลักษณะอันพึงประสงค์', reading: 'การอ่านฯ', competency: 'สมรรถนะ' }[k], up: true, w: 6.6, b: true, v: function (r) { return modeHigh(r[k]); } });
+  });
+  var note = 'คุณลักษณะฯ และการอ่านฯ: 3 = ดีเยี่ยม  2 = ดี  1 = ผ่าน  0 = ไม่ผ่าน   สมรรถนะ: 3 = ดีเยี่ยม  2 = ดี  1 = พอใช้  0 = ปรับปรุง';
+  return p5Page(p5Table(p5Head(b, key, 'คุณลักษณะอันพึงประสงค์ การอ่าน คิดวิเคราะห์และเขียน และสมรรถนะสำคัญ', note), b.rows, cols));
+}
+</script>

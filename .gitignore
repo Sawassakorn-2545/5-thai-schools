@@ -1,0 +1,14 @@
+# ข้อมูลจริงและความลับ ห้ามขึ้น repo สาธารณะ
+.env*
+.clasp.json
+.clasprc.json
+*.csv
+*.xls
+*.xlsx
+*.xlsb
+!แม่แบบ/แม่แบบเพิ่มข้อมูล.xlsx
+# ไฟล์ที่สร้างหรือติดตั้งเอง
+node_modules/
+*.zip
+*.log
+.DS_Store

@@ -1,0 +1,642 @@
+<script>
+/* Scripts.html — แกนกลางฝั่งเว็บและหน้าจัดการข้อมูล (ES5) */
+var S = { token: '', user: null, meta: null, page: '', dirty: false };
+
+// ---------- เครื่องมือกลาง ----------
+function $(id) { return document.getElementById(id); }
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+/** เรียก server ทางเดียว คืน Promise และแจ้งชื่อฟังก์ชันเมื่อผิดพลาด */
+function callServer(fn, args, busyText) {
+  var key = cacheKey(fn, args), hit = RC[key];
+  if (RC_TTL[fn]) {
+    if (hit && Date.now() - hit.t < RC_TTL[fn] * 1000) return hit.p.then(JSON.parse);
+    var mine = RC[key] = { t: Date.now(), p: sendServer(fn, args, busyText).then(JSON.stringify) };
+    mine.p.catch(function () { if (RC[key] === mine) delete RC[key]; });
+    return mine.p.then(JSON.parse);
+  }
+  if (RC_READ.indexOf(fn) >= 0) return sendServer(fn, args, busyText);
+  // คำสั่งบันทึก: ล้างข้อมูลที่จำไว้ทั้งก่อนส่งและหลังเสร็จ
+  forget(fn);
+  return sendServer(fn, args, busyText).then(function (d) { forget(fn); return d; }, function (e) { forget(fn); throw e; });
+}
+/** จำผลการอ่านไว้ช่วงสั้น ๆ (วินาที) เปลี่ยนเมนูหรือแท็บจึงไม่ต้องรอ server ทุกครั้ง */
+var RC = {}, RC_TTL = { studentsList: 120, subjectsList: 120, bookLoad: 60, attendLoad: 60, gradesLoad: 60, evalLoad: 60 };
+var RC_READ = ['publicInfo', 'login', 'me', 'dashboard', 'docPreview', 'docRender', 'docList', 'configGet', 'usersList', 'auditList', 'bookReport', 'homeroomsLoad', 'teachLoad', 'importCheck'];
+function cacheKey(fn, args) { return fn + '|' + JSON.stringify(args || {}); }
+function forget(fn) {
+  var all = !fn || /^(student|subject|user|config|gpa)/.test(fn);
+  Object.keys(RC).forEach(function (k) { if (all || !/^(students|subjects)List/.test(k)) delete RC[k]; });
+}
+/** ใช้ข้อมูลล่าสุดที่ส่งกลับมาพร้อมผลการบันทึก แทนการโหลดซ้ำ */
+function remember(fn, args, fresh) { if (fresh) RC[cacheKey(fn, args)] = { t: Date.now(), p: Promise.resolve(JSON.stringify(fresh)) }; }
+
+function sendServer(fn, args, busyText) {
+  busy(busyText || 'กำลังโหลด');
+  return new Promise(function (resolve, reject) {
+    google.script.run
+      .withSuccessHandler(function (res) {
+        idle();
+        if (!res || typeof res.ok !== 'boolean') return reject(new Error('ระบบไม่ส่งข้อมูลกลับ (' + fn + ')'));
+        if (res.ok) return resolve(res.data);
+        if (res.code === 'AUTH' && S.user) { showLogin(res.error); }
+        reject(new Error(res.error || 'เกิดข้อผิดพลาด (' + fn + ')'));
+      })
+      .withFailureHandler(function (e) { idle(); reject(new Error('เชื่อมต่อระบบไม่ได้ (' + fn + ') ' + (e && e.message ? e.message : ''))); })
+      .api(fn, S.token, JSON.stringify(args || {}));
+  });
+}
+var busyCount = 0;
+function busy(t) { busyCount++; $('busyText').textContent = t; $('busy').hidden = false; }
+function idle() { busyCount = Math.max(0, busyCount - 1); if (!busyCount) $('busy').hidden = true; }
+
+var toastTimer;
+function toast(msg, bad) {
+  var t = $('toast');
+  t.textContent = msg; t.className = 'note no-print' + (bad ? ' bad' : ''); t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { t.hidden = true; }, bad ? 8000 : 3500);
+}
+function fail(e) { toast(e && e.message ? e.message : String(e), true); }
+
+function store(v) { try { if (v) sessionStorage.setItem('pp5', v); else sessionStorage.removeItem('pp5'); } catch (e) { /* เบราว์เซอร์ปิด storage: ต้องเข้าสู่ระบบใหม่เมื่อรีเฟรช */ } }
+function stored() { try { return sessionStorage.getItem('pp5') || ''; } catch (e) { return ''; } }
+
+function options(list, sel, first) {
+  return (first === undefined ? '' : '<option value="">' + esc(first) + '</option>') + (list || []).map(function (o) {
+    var v = o && o.value !== undefined ? o.value : o, t = o && o.label !== undefined ? o.label : o;
+    return '<option value="' + esc(v) + '"' + (String(v) === String(sel) ? ' selected' : '') + '>' + esc(t) + '</option>';
+  }).join('');
+}
+function uniq(list) { return list.filter(function (v, i) { return v && list.indexOf(v) === i; }).sort(); }
+
+var TH_MONTH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+function thaiDate(iso) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
+  return m ? (+m[3]) + ' ' + TH_MONTH[+m[2] - 1] + ' ' + (+m[1] + 543) : '';
+}
+function thaiClass(c) { return String(c || '').replace(/^ม\./, 'มัธยมศึกษาปีที่ ').replace(/^ป\./, 'ประถมศึกษาปีที่ '); }
+
+/** ตาราง: cols = [{h, k | f(row)=>html, cls}] */
+function table(cols, rows, emptyText) {
+  if (!rows || !rows.length) return '<div class="empty">' + esc(emptyText) + '</div>';
+  return '<table class="table table-hover"><thead><tr>' + cols.map(function (c) { return '<th class="' + (c.cls || '') + '">' + esc(c.h) + '</th>'; }).join('') +
+    '</tr></thead><tbody>' + rows.map(function (r, i) {
+      return '<tr data-i="' + i + '">' + cols.map(function (c) { return '<td class="' + (c.cls || '') + '">' + (c.f ? c.f(r, i) : esc(r[c.k])) + '</td>'; }).join('') + '</tr>';
+    }).join('') + '</tbody></table>';
+}
+function btn(act, label, kind) { return '<button type="button" class="btn btn-sm btn-' + (kind || 'outline-primary') + '" data-act="' + act + '">' + esc(label) + '</button> '; }
+
+/** ผูกปุ่ม data-act ในตารางกับฟังก์ชัน */
+function onAct(el, rows, handlers) {
+  el.onclick = function (ev) {
+    var b = ev.target.closest('[data-act]');
+    if (!b) return;
+    var tr = b.closest('tr[data-i]');
+    if (handlers[b.getAttribute('data-act')]) handlers[b.getAttribute('data-act')](tr ? rows[+tr.getAttribute('data-i')] : null);
+  };
+}
+
+/** กล่องฟอร์ม: fields = [{k, label, type, list, col, hint, ro, req}] */
+var dlgSubmit = null;
+function openForm(title, fields, values, submit) {
+  values = values || {};
+  $('dlgTitle').textContent = title;
+  $('dlgError').hidden = true;
+  $('dlgBody').innerHTML = fields.map(function (f) {
+    var id = 'f_' + f.k, v = values[f.k] === undefined ? '' : values[f.k];
+    var ctl = f.list ? '<select class="form-select" id="' + id + '"' + (f.ro ? ' disabled' : '') + '>' + options(f.list, v, f.first) + '</select>' :
+      '<input class="form-control" id="' + id + '" type="' + (f.type || 'text') + '" value="' + esc(v) + '"' + (f.ro ? ' readonly' : '') + (f.type === 'password' ? ' autocomplete="new-password"' : '') + '>';
+    return '<div class="col-md-' + (f.col || 6) + '"><label class="form-label mb-1" for="' + id + '">' + esc(f.label) + '</label>' + ctl +
+      (f.hint ? '<div class="form-text">' + esc(f.hint) + '</div>' : '') + '</div>';
+  }).join('');
+  dlgSubmit = function () {
+    var out = {};
+    fields.forEach(function (f) { out[f.k] = $('f_' + f.k).value; });
+    $('dlgOk').disabled = true; $('dlgError').hidden = true;
+    submit(out).then(function () { bootstrap.Modal.getInstance($('dlg')).hide(); })
+      .catch(function (e) { $('dlgError').textContent = e.message; $('dlgError').hidden = false; $('dlgError').scrollIntoView(); })
+      .then(function () { $('dlgOk').disabled = false; });
+  };
+  bootstrap.Modal.getOrCreateInstance($('dlg')).show();
+}
+
+// ---------- เข้าสู่ระบบและเมนู ----------
+var ROLE_TH = { Admin: 'ผู้ดูแลระบบ', Teacher: 'ครู', Viewer: 'ผู้ดูข้อมูล' };
+var MENU = [
+  { id: 'home', label: 'หน้าแรก', run: function () { pageHome(); } },
+  { id: 'students', label: 'นักเรียน', run: function () { pageStudents(); } },
+  { id: 'subjects', label: 'รายวิชา', run: function () { pageSubjects(); } },
+  { id: 'book', label: 'สมุดรายวิชา', run: function () { pageBook(); } },
+  { id: 'daily', label: 'เวลาเรียนรายวัน', run: function () { pageDaily(); } },
+  { id: 'grades', label: 'บันทึกคะแนนรวม', run: function () { pageGrades(); } },
+  { id: 'evals', label: 'บันทึกผลการประเมิน', run: function () { pageEvals(); } },
+  { id: 'docs', label: 'จัดทำ ปพ.6', run: function () { pageDocs(); } },
+  { id: 'issued', label: 'ทะเบียนเอกสาร', run: function () { pageIssued(); } },
+  { id: 'import', label: 'นำเข้าข้อมูล', admin: true, run: function () { pageImport(); } },
+  { id: 'homerooms', label: 'ครูประจำชั้น', admin: true, run: function () { pageHomerooms(); } },
+  { id: 'teach', label: 'ครูผู้สอนรายวิชา', admin: true, run: function () { pageTeach(); } },
+  { id: 'users', label: 'ผู้ใช้งาน', admin: true, run: function () { pageUsers(); } },
+  { id: 'config', label: 'ตั้งค่า', admin: true, run: function () { pageConfig(); } },
+  { id: 'audit', label: 'ประวัติการใช้งาน', admin: true, run: function () { pageAudit(); } }
+];
+function isAdmin() { return S.user && S.user.role === 'Admin'; }
+/** สิทธิ์ของผู้ใช้ต่อวิชาในห้อง (server ตรวจซ้ำทุกครั้ง) */
+function teachOf(sub, room) { return (sub.teach || {})[room] || { names: [], access: 'edit', mine: false }; }
+/** วิชาที่เปิดได้ในห้องนี้ เรียงวิชาที่ตนสอน แล้ววิชาของชั้นเดียวกันขึ้นก่อน */
+function subjectChoices(subs, year, sem, room) {
+  var level = room.split('/')[0];
+  function w(s) { return (teachOf(s, room).mine ? 2 : 0) + (s.class_level === level ? 1 : 0); }
+  return subs.filter(function (s) { return s.academic_year === year && s.semester === sem && teachOf(s, room).access; })
+    .sort(function (a, b) { return w(b) - w(a); }).map(function (s) { return { value: s.subject_code, label: s.subject_code + ' ' + s.subject_name + ' (' + s.class_level + ')' }; });
+}
+function canEdit() { return S.user && S.user.role !== 'Viewer'; }
+function canIssue() { return isAdmin() || (S.user && S.user.role === 'Teacher' && S.meta.teacher_can_issue); }
+
+function showLogin(msg) {
+  S.token = ''; S.user = null; S.dirty = false; store(''); forget();
+  var m = bootstrap.Modal.getInstance($('dlg')); if (m) m.hide();
+  $('appView').hidden = true; $('page').innerHTML = ''; $('loginView').hidden = false;
+  $('loginError').hidden = !msg; $('loginError').textContent = msg || '';
+  $('lgPass').value = '';
+}
+function enter(d) {
+  forget();
+  S.user = d.user; S.meta = d.meta; S.home = d.home;
+  $('loginView').hidden = true; $('appView').hidden = false;
+  $('whoName').textContent = S.user.fullname; $('whoRole').textContent = '(' + (ROLE_TH[S.user.role] || S.user.role) + ')';
+  $('sideNav').innerHTML = MENU.filter(function (m) { return !m.admin || isAdmin(); }).map(function (m) {
+    return '<button type="button" data-page="' + m.id + '">' + esc(m.label) + '</button>'; }).join('') +
+    '<div class="px-3 pt-3 small text-secondary">รุ่น ' + esc(APP_BUILD) + '</div>';
+  go('home');
+}
+function go(id) {
+  if (S.dirty && !confirm('มีข้อมูลที่ยังไม่บันทึก ต้องการออกจากหน้านี้หรือไม่')) return;
+  S.dirty = false; S.page = id;
+  var btns = $('sideNav').querySelectorAll('[data-page]');
+  for (var i = 0; i < btns.length; i++) {
+    if (btns[i].getAttribute('data-page') === id) btns[i].setAttribute('aria-current', 'page'); else btns[i].removeAttribute('aria-current');
+  }
+  $('sideNav').classList.remove('open'); $('menuBtn').setAttribute('aria-expanded', 'false');
+  MENU.filter(function (m) { return m.id === id; })[0].run();
+  window.scrollTo(0, 0);
+}
+/** วาดหน้าหลังโหลดเสร็จ ถ้าผู้ใช้เปลี่ยนเมนูไปแล้วจะไม่วาดทับ */
+function load(id, title, promise, draw) {
+  $('page').innerHTML = '<h1>' + esc(title) + '</h1><div class="empty">กำลังโหลด</div>';
+  promise.then(function (d) { if (S.page === id) draw(d); }).catch(function (e) {
+    if (S.page === id && S.user) $('page').innerHTML = '<h1>' + esc(title) + '</h1><div class="alert alert-danger">' + esc(e.message) + '</div>';
+  });
+}
+
+// ---------- หน้าแรก ----------
+function pageHome() {
+  var first = S.home;   // ได้มาพร้อมการเข้าสู่ระบบ ใช้ครั้งเดียว
+  S.home = null;
+  load('home', 'หน้าแรก', first ? Promise.resolve(first) : callServer('dashboard'), function (d) {
+    var noRoom = S.user.role === 'Teacher' && !(S.user.scope || []).length;
+    $('page').innerHTML = '<h1>ปีการศึกษา ' + esc(d.year) + '</h1>' +
+      (noRoom ? '<div class="alert alert-warning">บัญชีนี้ยังไม่ได้กำหนดห้องที่รับผิดชอบ จึงยังไม่เห็นรายชื่อนักเรียน กรุณาแจ้งผู้ดูแลระบบ</div>' : '') +
+      '<div class="stats"><div>นักเรียนที่กำลังศึกษา<b>' + d.students + '</b></div><div>รายวิชาปีนี้<b>' + d.subjects +
+      '</b></div><div>เอกสารที่ออกปีนี้<b>' + d.documents + '</b></div><div>ผล 0, ร, มส ที่ค้าง<b>' + d.pending_count + '</b></div></div>' +
+      '<h2>ผลการเรียนที่ต้องติดตาม</h2><div class="panel flush">' + table([
+        { h: 'รหัส', k: 'student_id' }, { h: 'ชื่อ-สกุล', k: 'name' }, { h: 'ห้อง', k: 'room' }, { h: 'วิชา', k: 'subject_code' },
+        { h: 'ภาคเรียน', k: 'term' }, { h: 'ผล', k: 'grade' }], d.pending, 'ไม่มีนักเรียนที่ค้างผล 0, ร หรือ มส') + '</div>';
+  });
+}
+
+// ---------- นักเรียน ----------
+function studentFilterBar(rows, extra) {
+  return '<div class="bar"><div class="grow"><label for="fq">ค้นหา</label><input class="form-control" id="fq" type="search" placeholder="รหัสหรือชื่อ"></div>' +
+    '<div><label for="fc">ชั้น/ห้อง</label><select class="form-select" id="fc">' + options(uniq(rows.map(function (s) { return s.class_level + '/' + s.room; })), '', 'ทุกห้อง') + '</select></div>' + (extra || '') + '</div>';
+}
+function filterStudents(rows) {
+  var q = $('fq').value.trim(), c = $('fc').value;
+  return rows.filter(function (s) {
+    return (!c || s.class_level + '/' + s.room === c) && (!q || (s.student_id + ' ' + s.prefix + s.first_name + ' ' + s.last_name).indexOf(q) >= 0);
+  });
+}
+function pageStudents() {
+  load('students', 'นักเรียน', callServer('studentsList'), function (all) {
+    $('page').innerHTML = '<h1>นักเรียน</h1>' + studentFilterBar(all, canEdit() ? '<button class="btn btn-primary" id="addSt">เพิ่มนักเรียน</button>' : '') + '<div class="panel flush" id="tb"></div>';
+    function draw() {
+      var rows = filterStudents(all);
+      $('tb').innerHTML = table([{ h: 'รหัส', k: 'student_id' }, { h: 'เลขประชาชน', k: 'national_id' },
+        { h: 'ชื่อ-สกุล', f: function (s) { return esc(s.prefix + s.first_name + ' ' + s.last_name); } },
+        { h: 'ห้อง', f: function (s) { return esc(s.class_level + '/' + s.room); } }, { h: 'สถานะ', k: 'status' },
+        { h: '', cls: 'act', f: function () { return (canEdit() ? btn('edit', 'แก้ไข') : '') + (isAdmin() ? btn('del', 'ลบ', 'outline-danger') : ''); } }],
+        rows, all.length ? 'ไม่พบนักเรียนตามเงื่อนไข' : 'ยังไม่มีข้อมูลนักเรียน');
+      onAct($('tb'), rows, { edit: function (s) { studentForm(s); }, del: function (s) {
+        if (confirm('ลบ ' + s.first_name + ' ' + s.last_name + ' ออกจากระบบหรือไม่')) callServer('studentDelete', { student_id: s.student_id }, 'กำลังลบ').then(function () { toast('ลบแล้ว'); pageStudents(); }).catch(fail);
+      } });
+    }
+    $('fq').oninput = draw; $('fc').onchange = draw;
+    if ($('addSt')) $('addSt').onclick = function () { studentForm(null); };
+    draw();
+  });
+}
+function studentForm(s) {
+  openForm(s ? 'แก้ไขนักเรียน' : 'เพิ่มนักเรียน', [
+    { k: 'student_id', label: 'รหัสนักเรียน', col: 4, ro: !!s }, { k: 'national_id', label: 'เลขประจำตัวประชาชน', col: 8, hint: '13 หลัก หรือรหัส G ตามด้วย 12 หลัก' },
+    { k: 'prefix', label: 'คำนำหน้า', list: S.meta.prefixes, col: 4 }, { k: 'first_name', label: 'ชื่อ', col: 4 }, { k: 'last_name', label: 'นามสกุล', col: 4 },
+    { k: 'gender', label: 'เพศ', list: ['ชาย', 'หญิง'], col: 4 }, { k: 'birthdate', label: 'วันเกิด', type: 'text', col: 8, hint: 'วัน/เดือน/ปี พ.ศ. เช่น 15/04/2554' },
+    { k: 'class_level', label: 'ชั้น', list: S.meta.class_levels, col: 4 }, { k: 'room', label: 'ห้อง', col: 4 }, { k: 'status', label: 'สถานะ', list: S.meta.status, col: 4 }
+  ], s ? merge(s, { birthdate: beDate(s.birthdate) }) : { class_level: 'ม.1' }, function (v) {
+    v._new = !s;
+    return callServer('studentSave', v, 'กำลังบันทึก').then(function () { toast('บันทึกแล้ว'); pageStudents(); });
+  });
+}
+function beDate(iso) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || ''); return m ? m[3] + '/' + m[2] + '/' + (+m[1] + 543) : (iso || ''); }
+function merge(a, b) { var o = {}, k; for (k in a) o[k] = a[k]; for (k in b) o[k] = b[k]; return o; }
+
+// ---------- รายวิชา ----------
+function pageSubjects() {
+  load('subjects', 'รายวิชา', callServer('subjectsList'), function (all) {
+    var years = uniq(all.map(function (s) { return s.academic_year; }).concat([S.meta.year])).reverse();
+    $('page').innerHTML = '<h1>รายวิชา</h1><div class="bar"><div><label for="sy">ปีการศึกษา</label><select class="form-select" id="sy">' + options(years, S.meta.year) +
+      '</select></div><div><label for="sl">ชั้น</label><select class="form-select" id="sl">' + options(S.meta.class_levels, '', 'ทุกชั้น') + '</select></div>' +
+      (isAdmin() ? '<button class="btn btn-primary" id="addSub">เพิ่มรายวิชา</button>' : '') + '</div><div class="panel flush" id="tb"></div>';
+    function draw() {
+      var rows = all.filter(function (s) { return s.academic_year === $('sy').value && (!$('sl').value || s.class_level === $('sl').value); });
+      $('tb').innerHTML = table([{ h: 'รหัสวิชา', k: 'subject_code' }, { h: 'ชื่อวิชา', k: 'subject_name' }, { h: 'หน่วยกิต', cls: 'num', f: function (s) { return Number(s.credit).toFixed(1); } },
+        { h: 'ชั้น', k: 'class_level' }, { h: 'ครูผู้สอน', f: function (s) { return Object.keys(s.teach).sort().map(function (r) { return esc(r + ' ' + s.teach[r].names.join(', ')); }).join('<br>') || '-'; } },
+        { h: 'ภาคเรียน', f: function (s) { return esc(s.semester + '/' + s.academic_year); } },
+        { h: '', cls: 'act', f: function () { return isAdmin() ? btn('edit', 'แก้ไข') + btn('del', 'ลบ', 'outline-danger') : ''; } }], rows, 'ยังไม่มีรายวิชาในปีและชั้นที่เลือก');
+      onAct($('tb'), rows, { edit: function (s) { subjectForm(s); }, del: function (s) {
+        if (confirm('ลบวิชา ' + s.subject_code + ' หรือไม่')) callServer('subjectDelete', s, 'กำลังลบ').then(function () { toast('ลบแล้ว'); pageSubjects(); }).catch(fail);
+      } });
+    }
+    $('sy').onchange = draw; $('sl').onchange = draw;
+    if ($('addSub')) $('addSub').onclick = function () { subjectForm(null, $('sy').value, $('sl').value); };
+    draw();
+  });
+}
+function subjectForm(s, year, level) {
+  openForm(s ? 'แก้ไขรายวิชา' : 'เพิ่มรายวิชา', [
+    { k: 'subject_code', label: 'รหัสวิชา', col: 4, ro: !!s }, { k: 'subject_name', label: 'ชื่อวิชา', col: 8 },
+    { k: 'credit', label: 'หน่วยกิต', type: 'number', col: 3 }, { k: 'class_level', label: 'ชั้น', list: S.meta.class_levels, col: 3 },
+    { k: 'semester', label: 'ภาคเรียน', list: ['1', '2'], col: 3, ro: !!s }, { k: 'academic_year', label: 'ปีการศึกษา', col: 3, ro: !!s }
+  ], s || { academic_year: year, class_level: level || 'ม.1' }, function (v) {
+    v._new = !s;
+    return callServer('subjectSave', v, 'กำลังบันทึก').then(function () { toast('บันทึกแล้ว'); pageSubjects(); });
+  });
+}
+
+// ---------- บันทึกผลการเรียน ----------
+function autoGrade(t) { return t >= 80 ? '4' : t >= 75 ? '3.5' : t >= 70 ? '3' : t >= 65 ? '2.5' : t >= 60 ? '2' : t >= 55 ? '1.5' : t >= 50 ? '1' : '0'; }
+function pageGrades() {
+  load('grades', 'บันทึกคะแนนรวม', Promise.all([callServer('subjectsList'), callServer('studentsList')]), function (d) {
+    var subs = d[0], rooms = uniq(d[1].map(function (s) { return s.class_level + '/' + s.room; }));
+    if (!rooms.length || !subs.length) {
+      $('page').innerHTML = '<h1>บันทึกคะแนนรวม</h1><div class="panel empty">' + (rooms.length ? 'ยังไม่มีรายวิชา กรุณาให้ผู้ดูแลระบบเพิ่มรายวิชาก่อน' : 'ยังไม่มีนักเรียนในห้องที่คุณดูแล') + '</div>';
+      return;
+    }
+    var years = uniq(subs.map(function (s) { return s.academic_year; })).reverse();
+    $('page').innerHTML = '<h1>บันทึกคะแนนรวม</h1><p>ใช้กับวิชาที่ไม่ได้แยกคะแนนย่อย ถ้าต้องการกรอกตัวชี้วัดและคะแนนย่อย ให้ใช้เมนูสมุดรายวิชา</p><div class="bar"><div><label for="gy">ปีการศึกษา</label><select class="form-select" id="gy">' + options(years, S.meta.year) +
+      '</select></div><div><label for="gt">ภาคเรียน</label><select class="form-select" id="gt">' + options(['1', '2']) + '</select></div><div><label for="gr">ห้อง (ปัจจุบัน)</label><select class="form-select" id="gr">' + options(rooms) +
+      '</select></div><div class="grow"><label for="gs">รายวิชา</label><select class="form-select" id="gs"></select></div></div><div id="gbox"></div>';
+    var last = {};
+    function snap() { ['gy', 'gt', 'gr', 'gs'].forEach(function (i) { last[i] = $(i).value; }); }
+    function fillSubjects() {
+      // วิชาชั้นอื่นยังเลือกได้ (ใช้กรอกผลย้อนหลัง)
+      $('gs').innerHTML = options(subjectChoices(subs, $('gy').value, $('gt').value, $('gr').value), '');
+    }
+    function changed(refill) {
+      return function () {
+        if (S.dirty && !confirm('มีคะแนนที่ยังไม่บันทึก ต้องการเปลี่ยนหรือไม่')) { this.value = last[this.id]; return; }
+        S.dirty = false; if (refill) fillSubjects(); snap(); loadGrid();
+      };
+    }
+    $('gy').onchange = changed(true); $('gt').onchange = changed(true); $('gr').onchange = changed(true); $('gs').onchange = changed(false);
+    var seq = 0;
+    function loadGrid() {
+      var my = ++seq;
+      if (!$('gs').value) { $('gbox').innerHTML = '<div class="panel empty">ยังไม่มีรายวิชาในภาคเรียนนี้</div>'; return; }
+      var room = $('gr').value, cut = room.indexOf('/');
+      var key = { subject_code: $('gs').value, semester: $('gt').value, academic_year: $('gy').value, class_level: room.slice(0, cut), room: room.slice(cut + 1) };
+      callServer('gradesLoad', key).then(function (g) { if (my === seq && S.page === 'grades') drawGrid(g, key, loadGrid); }).catch(function (e) {
+        if (my === seq && $('gbox')) $('gbox').innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; });
+    }
+    fillSubjects(); snap(); loadGrid();
+  });
+}
+function drawGrid(g, key, reload) {
+  var open = canEdit() && g.can_edit && !g.uses_plan, ro = open ? '' : ' disabled', rows = g.rows || [];
+  var scoreCell = function (f, label) { return function (r) {
+    return '<input class="form-control score" inputmode="decimal" data-f="' + f + '" aria-label="' + label + ' ' + esc(r.name) + '" value="' + esc(r[f]) + '"' + ro + '>'; }; };
+  $('gbox').innerHTML = (g.uses_plan ? '<div class="alert alert-info">วิชานี้ใช้คะแนนย่อย ผลด้านล่างคำนวณจากเมนูสมุดรายวิชา จึงแก้ที่นี่ไม่ได้</div>' : '') + (g.teachers.length ? '<p><b>ครูผู้สอน</b> ' + esc(g.teachers.join(', ')) + (canEdit() && !g.can_edit ? ' (คุณดูได้ แก้ได้เฉพาะครูผู้สอน)' : '') + '</p>' : '') + '<div class="panel flush">' + table([{ h: 'รหัส', k: 'student_id' }, { h: 'ชื่อ-สกุล', k: 'name' },
+    { h: 'ระหว่างภาค', f: scoreCell('midterm_score', 'ระหว่างภาค') }, { h: 'ปลายภาค', f: scoreCell('final_score', 'ปลายภาค') },
+    { h: 'รวม', cls: 'num', f: function () { return '<span data-total></span>'; } },
+    { h: 'ผลการเรียน', f: function (r) { return '<select class="form-select gsel" data-f="grade" aria-label="ผลการเรียน ' + esc(r.name) + '"' + ro + '></select>'; } }],
+    rows, 'ไม่มีนักเรียนที่กำลังศึกษาในห้องนี้') + '</div>' +
+    (open && rows.length ? '<div class="d-flex flex-wrap gap-3 align-items-center"><button class="btn btn-primary" id="gsave" disabled>บันทึก</button><span class="text-secondary">คัดลอกคอลัมน์คะแนนจาก Excel แล้ววางลงช่องแรกได้</span></div>' : '');
+  if (!rows.length) return;
+  var trs = $('gbox').querySelectorAll('tbody tr');
+  function cell(tr, f) { return tr.querySelector('[data-f=' + f + ']'); }
+  function paint(tr) {
+    var a = cell(tr, 'midterm_score').value.trim(), b = cell(tr, 'final_score').value.trim(), sel = cell(tr, 'grade'), keep = sel.value;
+    var t = a === '' && b === '' ? '' : Math.round((Number(a) + Number(b)) * 100) / 100, bad = t !== '' && (isNaN(t) || t > 100);
+    tr.querySelector('[data-total]').textContent = bad ? 'เกิน/ผิด' : t;
+    sel.options[0].textContent = a !== '' && b !== '' && !bad ? 'ตามคะแนน: ' + autoGrade(t) : 'ตามคะแนน';
+    sel.value = keep;
+  }
+  function state(tr) { return ['midterm_score', 'final_score', 'grade'].map(function (f) { return cell(tr, f).value.trim(); }).join('|'); }
+  var orig = [];
+  for (var i = 0; i < trs.length; i++) {
+    var r = rows[i], auto = r.midterm_score !== '' && r.final_score !== '' ? autoGrade(Number(r.total_score)) : '';
+    cell(trs[i], 'grade').innerHTML = options(S.meta.grades, r.grade && r.grade !== auto ? r.grade : '', 'ตามคะแนน');
+    paint(trs[i]); orig.push(state(trs[i]));
+  }
+  function touch(tr) {
+    paint(tr);
+    var k = +tr.getAttribute('data-i');
+    tr.classList.toggle('dirty', state(tr) !== orig[k]);
+    S.dirty = !!$('gbox').querySelector('tr.dirty');
+    if ($('gsave')) $('gsave').disabled = !S.dirty;
+  }
+  var tb = $('gbox').querySelector('tbody');
+  tb.oninput = tb.onchange = function (e) { touch(e.target.closest('tr')); };
+  tb.onkeydown = function (e) { // Enter เลื่อนลงแถวถัดไป
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    var next = trs[+e.target.closest('tr').getAttribute('data-i') + 1];
+    if (next) cell(next, e.target.getAttribute('data-f')).focus();
+  };
+  tb.addEventListener('paste', function (e) { // วางหลายแถว/หลายคอลัมน์จาก Excel
+    var txt = (e.clipboardData || window.clipboardData).getData('text'), cols = ['midterm_score', 'final_score'];
+    if (e.target.tagName !== 'INPUT' || !/[\n\t]/.test(txt.trim())) return;
+    e.preventDefault();
+    var r0 = +e.target.closest('tr').getAttribute('data-i'), c0 = cols.indexOf(e.target.getAttribute('data-f'));
+    var lines = txt.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+    lines.forEach(function (line, y) {
+      if (!trs[r0 + y]) return;
+      line.split('\t').forEach(function (v, x) { if (cols[c0 + x]) cell(trs[r0 + y], cols[c0 + x]).value = v.trim(); });
+      touch(trs[r0 + y]);
+    });
+    if (r0 + lines.length > trs.length) toast('ข้อมูลที่วางมี ' + lines.length + ' แถว เกินจำนวนนักเรียน กรุณาตรวจลำดับรายชื่อ', true);
+  });
+  if ($('gsave')) $('gsave').onclick = function () {
+    var out = [];
+    for (var i = 0; i < trs.length; i++) if (state(trs[i]) !== orig[i]) out.push({ student_id: rows[i].student_id,
+      midterm_score: cell(trs[i], 'midterm_score').value.trim(), final_score: cell(trs[i], 'final_score').value.trim(), grade: cell(trs[i], 'grade').value });
+    $('gsave').disabled = true;
+    callServer('gradesSave', merge(key, { rows: out }), 'กำลังบันทึก')
+      .then(function (d) { S.dirty = false; toast('บันทึก ' + d.saved + ' รายการ และคำนวณ GPA แล้ว'); remember('gradesLoad', key, d.fresh); reload(); })
+      .catch(function (e) { fail(e); if ($('gsave')) $('gsave').disabled = false; });
+  };
+}
+
+// ---------- บันทึกผลการประเมินรายภาคเรียน ----------
+function pageEvals() {
+  load('evals', 'บันทึกผลการประเมิน', callServer('studentsList'), function (students) {
+    var rooms = uniq(students.map(function (s) { return s.class_level + '/' + s.room; })), last = {};
+    if (!rooms.length) { $('page').innerHTML = '<h1>บันทึกผลการประเมิน</h1><div class="panel empty">ยังไม่มีนักเรียนในห้องที่คุณดูแล</div>'; return; }
+    $('page').innerHTML = '<h1>บันทึกผลการประเมิน</h1><div class="bar"><div><label for="ey">ปีการศึกษา</label><input class="form-control" id="ey" inputmode="numeric" maxlength="4" size="6" value="' + esc(S.meta.year) +
+      '"></div><div><label for="et">ภาคเรียน</label><select class="form-select" id="et">' + options(['1', '2']) + '</select></div><div><label for="er">ห้อง</label><select class="form-select" id="er">' + options(rooms) + '</select></div></div><div id="ebox"></div>';
+    var seq = 0;
+    function snap() { ['ey', 'et', 'er'].forEach(function (i) { last[i] = $(i).value; }); }
+    function loadGrid() {
+      var my = ++seq, room = $('er').value, cut = room.indexOf('/');
+      var key = { semester: $('et').value, academic_year: $('ey').value.trim(), class_level: room.slice(0, cut), room: room.slice(cut + 1) };
+      callServer('evalLoad', key).then(function (d) { if (my === seq && S.page === 'evals') drawEvals(d, key, loadGrid); }).catch(function (e) {
+        if (my === seq && $('ebox')) $('ebox').innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; });
+    }
+    ['ey', 'et', 'er'].forEach(function (i) { $(i).onchange = function () {
+      if (S.dirty && !confirm('มีผลการประเมินที่ยังไม่บันทึก ต้องการเปลี่ยนหรือไม่')) { this.value = last[i]; return; }
+      S.dirty = false; snap(); loadGrid();
+    }; });
+    snap(); loadGrid();
+  });
+}
+function drawEvals(d, key, reload) {
+  var ro = canEdit() ? '' : ' disabled', rows = d.rows || [];
+  function ctl(f, v, attr, label, auto) {
+    return f.list ? '<select class="form-select" style="min-width:104px" ' + attr + ' aria-label="' + esc(label) + '"' + ro + '>' + options(f.list, v, auto ? 'ตามรายวิชา: ' + auto : '-') + '</select>' :
+      '<input class="form-control" style="min-width:120px" maxlength="60" ' + attr + ' aria-label="' + esc(label) + '" value="' + esc(v) + '"' + ro + '>';
+  }
+  var cols = [{ h: 'รหัส', k: 'student_id' }, { h: 'ชื่อ-สกุล', f: function (r) { return '<span style="white-space:nowrap">' + esc(r.name) + '</span>'; } }].concat(d.fields.map(function (f) {
+    return { h: f.label, f: function (r) { return ctl(f, r[f.k], 'data-f="' + f.k + '"', f.label + ' ' + r.name, (r.auto || {})[f.k]); } }; }));
+  $('ebox').innerHTML = '<div class="panel flush">' + table(cols, rows, 'ไม่มีนักเรียนที่กำลังศึกษาในห้องนี้') + '</div>' +
+    (canEdit() && rows.length ? '<div class="d-flex flex-wrap gap-3 align-items-center"><button class="btn btn-primary" id="esave" disabled>บันทึก</button><span class="text-secondary">แถวบนสุดใช้ใส่ค่าเดียวกันให้ทุกคน คุณลักษณะฯ การอ่านฯ และสมรรถนะ ใช้ผลจากสมุดรายวิชาเมื่อไม่เลือกเอง</span></div>' : '');
+  if (!rows.length) return;
+  var tb = $('ebox').querySelector('tbody'), trs = tb.querySelectorAll('tr[data-i]');
+  if (canEdit()) {
+    var all = document.createElement('tr');
+    all.innerHTML = '<td></td><td><b>ใส่ให้ทุกคน</b></td>' + d.fields.map(function (f) { return '<td>' + ctl(f, '', 'data-all="' + f.k + '"', 'ใส่' + f.label + 'ให้ทุกคน') + '</td>'; }).join('');
+    tb.insertBefore(all, tb.firstChild);
+  }
+  function values(tr) { var o = {}; d.fields.forEach(function (f) { o[f.k] = tr.querySelector('[data-f=' + f.k + ']').value.trim(); }); return o; }
+  var orig = rows.map(function (r, i) { return JSON.stringify(values(trs[i])); });
+  function refresh() {
+    for (var i = 0; i < trs.length; i++) trs[i].classList.toggle('dirty', JSON.stringify(values(trs[i])) !== orig[i]);
+    S.dirty = !!tb.querySelector('tr.dirty');
+    if ($('esave')) $('esave').disabled = !S.dirty;
+  }
+  tb.onchange = tb.oninput = function (e) {
+    var k = e.target.getAttribute('data-all');
+    if (k) for (var i = 0; i < trs.length; i++) trs[i].querySelector('[data-f=' + k + ']').value = e.target.value;
+    refresh();
+  };
+  if ($('esave')) $('esave').onclick = function () {
+    var out = [];
+    for (var i = 0; i < trs.length; i++) if (trs[i].classList.contains('dirty')) out.push(merge(values(trs[i]), { student_id: rows[i].student_id }));
+    $('esave').disabled = true;
+    callServer('evalSave', merge(key, { rows: out }), 'กำลังบันทึก')
+      .then(function (r) { S.dirty = false; toast('บันทึก ' + r.saved + ' รายการแล้ว'); remember('evalLoad', key, r.fresh); reload(); })
+      .catch(function (e) { fail(e); if ($('esave')) $('esave').disabled = false; });
+  };
+}
+
+// ---------- ครูประจำชั้น ----------
+function pageHomerooms() {
+  load('homerooms', 'ครูประจำชั้น', callServer('homeroomsLoad'), function (d) {
+    var rows = d.rooms;
+    function sel(f) { return function (r) { return '<select class="form-select" data-f="' + f + '" aria-label="ครูประจำชั้น ' + (f === 't1' ? 'คนที่ 1 ' : 'คนที่ 2 ') + esc(r.class_level + '/' + r.room) + '">' + options(d.teachers, r[f], 'ยังไม่กำหนด') + '</select>'; }; }
+    $('page').innerHTML = '<h1>ครูประจำชั้น</h1><p>คนที่ 1 เป็นผู้ลงนามใน ปพ.6 ทั้งสองคนแสดงใน ปพ.5 และเห็นข้อมูลของห้องโดยอัตโนมัติ</p>' +
+      (d.teachers.length ? '' : '<div class="alert alert-warning">ยังไม่มีบัญชีครู กรุณาเพิ่มที่เมนูผู้ใช้งานก่อน</div>') +
+      '<div class="panel flush" id="tb">' + table([{ h: 'ห้อง', f: function (r) { return esc(r.class_level + '/' + r.room); } }, { h: 'นักเรียน (คน)', cls: 'num', k: 'students' },
+        { h: 'ครูประจำชั้นคนที่ 1', f: sel('t1') }, { h: 'ครูประจำชั้นคนที่ 2 (ถ้ามี)', f: sel('t2') }], rows, 'ยังไม่มีนักเรียนที่กำลังศึกษา จึงยังไม่มีห้องให้กำหนด') + '</div>' +
+      (rows.length ? '<button type="button" class="btn btn-primary" id="hsave" disabled>บันทึก</button>' : '');
+    if (!rows.length) return;
+    var trs = $('tb').querySelectorAll('tbody tr');
+    function val(i) { return { class_level: rows[i].class_level, room: rows[i].room, t1: trs[i].querySelector('[data-f=t1]').value, t2: trs[i].querySelector('[data-f=t2]').value }; }
+    function changed() { var out = []; for (var i = 0; i < trs.length; i++) { var v = val(i), c = v.t1 !== rows[i].t1 || v.t2 !== rows[i].t2; trs[i].classList.toggle('dirty', c); if (c) out.push(v); } return out; }
+    $('tb').onchange = function () { S.dirty = changed().length > 0; $('hsave').disabled = !S.dirty; };
+    $('hsave').onclick = function () {
+      $('hsave').disabled = true;
+      callServer('homeroomsSave', { rows: changed() }, 'กำลังบันทึก').then(function (r) { S.dirty = false; toast('บันทึก ' + r.saved + ' ห้องแล้ว'); pageHomerooms(); })
+        .catch(function (e) { fail(e); if ($('hsave')) $('hsave').disabled = false; });
+    };
+  });
+}
+
+// ---------- ครูผู้สอนรายวิชา ----------
+function pageTeach(keep) {
+  keep = keep || { y: BK.year || S.meta.year, t: BK.sem, l: '', r: '', s: '' };
+  load('teach', 'ครูผู้สอนรายวิชา', Promise.all([callServer('subjectsList'), callServer('teachLoad', { semester: keep.t, academic_year: keep.y })]), function (res) {
+    var subs = res[0], d = res[1], saved = {}, rows = [];
+    d.rows.forEach(function (r) { var k = r.subject_code + '|' + r.class_level + '/' + r.room; (saved[k] = saved[k] || ['', ''])[r.seq === '2' ? 1 : 0] = r.username; });
+    var years = uniq(subs.map(function (s) { return s.academic_year; }).concat([S.meta.year, keep.y])).reverse(), levels = [];
+    d.rooms.forEach(function (r) { if (levels.indexOf(r.class_level) < 0) levels.push(r.class_level); });
+    if (levels.indexOf(keep.l) < 0) keep.l = levels[0] || '';
+    var rooms = d.rooms.filter(function (r) { return r.class_level === keep.l; }), list = subs.filter(function (s) { return s.academic_year === keep.y && s.semester === keep.t && s.class_level === keep.l; });
+    if (!rooms.some(function (r) { return r.room === keep.r; })) keep.r = '';
+    if (!list.some(function (s) { return s.subject_code === keep.s; })) keep.s = '';
+    list.forEach(function (s) { rooms.forEach(function (r) {
+      if ((keep.r && r.room !== keep.r) || (keep.s && s.subject_code !== keep.s)) return;
+      var t = saved[s.subject_code + '|' + r.class_level + '/' + r.room] || ['', ''];
+      rows.push({ subject_code: s.subject_code, name: s.subject_name, class_level: r.class_level, room: r.room, t1: t[0], t2: t[1] });
+    }); });
+    var none = rows.filter(function (r) { return !r.t1; }).length;
+    function sel(f) { return function (r) { return '<select class="form-select" data-f="' + f + '" aria-label="' + esc('ครูผู้สอน' + (f === 't1' ? 'คนที่ 1 ' : 'คนที่ 2 ') + r.subject_code + ' ' + r.class_level + '/' + r.room) + '">' + options(d.teachers, r[f], 'ยังไม่กำหนด') + '</select>'; }; }
+    function pick(id, label, opts) { return '<div><label for="' + id + '">' + label + '</label><select class="form-select" id="' + id + '">' + opts + '</select></div>'; }
+    $('page').innerHTML = '<h1>ครูผู้สอนรายวิชา</h1><p>วิชาที่กำหนดแล้ว แก้ได้เฉพาะครูผู้สอน ครูประจำชั้นดูและพิมพ์ได้ ครูที่เลือกจะเห็นห้องนั้นโดยอัตโนมัติ</p>' +
+      (d.teachers.length ? '' : '<div class="alert alert-warning">ยังไม่มีบัญชีครู กรุณาเพิ่มที่เมนูผู้ใช้งานก่อน</div>') +
+      '<div class="bar">' + pick('ty', 'ปีการศึกษา', options(years, keep.y)) + pick('tt', 'ภาคเรียน', options(['1', '2'], keep.t)) + pick('tl', 'ชั้น', options(levels, keep.l)) +
+      pick('tr', 'ห้อง', options(rooms.map(function (r) { return { value: r.room, label: r.class_level + '/' + r.room }; }), keep.r, 'ทุกห้อง')) +
+      pick('ts', 'รายวิชา', options(list.map(function (s) { return { value: s.subject_code, label: s.subject_code + ' ' + s.subject_name }; }), keep.s, 'ทุกวิชา')) + '</div>' +
+      (none ? '<div class="alert alert-warning">ยังไม่กำหนด ' + none + ' จาก ' + rows.length + ' รายการ ครูทุกคนที่ดูแลห้องนั้นยังแก้คะแนนได้</div>' : '') +
+      (rows.length > 1 ? '<div class="bar">' + pick('tall', 'ใส่ครูคนที่ 1 ให้ทุกแถวที่แสดง', options(d.teachers, '', 'เลือกครู')) + '</div>' : '') +
+      '<div class="panel flush" id="tb">' + table([{ h: 'รายวิชา', f: function (r) { return esc(r.subject_code + ' ' + r.name); } }, { h: 'ห้อง', f: function (r) { return '<span class="text-nowrap">' + esc(r.class_level + '/' + r.room) + '</span>'; } },
+        { h: 'ครูผู้สอนคนที่ 1 (ลงนาม ปพ.5)', f: sel('t1') }, { h: 'คนที่ 2 (ถ้ามี)', f: sel('t2') }], rows, 'ไม่มีรายวิชาหรือนักเรียนของชั้นและภาคเรียนที่เลือก') + '</div>' +
+      (rows.length ? '<button type="button" class="btn btn-primary" id="tsave" disabled>บันทึก</button>' : '');
+    var ids = { ty: 'y', tt: 't', tl: 'l', tr: 'r', ts: 's' };
+    Object.keys(ids).forEach(function (id) { $(id).onchange = function () {
+      if (!leaveOk()) { this.value = keep[ids[id]]; return; }
+      keep[ids[id]] = this.value; pageTeach(keep);
+    }; });
+    if (!rows.length) return;
+    var trs = $('tb').querySelectorAll('tbody tr');
+    function changed() {
+      var out = [];
+      for (var i = 0; i < trs.length; i++) {
+        var t1 = trs[i].querySelector('[data-f=t1]').value, t2 = trs[i].querySelector('[data-f=t2]').value, c = t1 !== rows[i].t1 || t2 !== rows[i].t2;
+        trs[i].classList.toggle('dirty', c);
+        if (c) out.push({ subject_code: rows[i].subject_code, class_level: rows[i].class_level, room: rows[i].room, t1: t1, t2: t2 });
+      }
+      S.dirty = out.length > 0; $('tsave').disabled = !S.dirty;
+      return out;
+    }
+    $('tb').onchange = changed;
+    if ($('tall')) $('tall').onchange = function () {
+      if (!this.value) return;
+      for (var i = 0; i < trs.length; i++) trs[i].querySelector('[data-f=t1]').value = this.value;
+      this.value = ''; changed();
+    };
+    $('tsave').onclick = function () {
+      var out = changed();
+      $('tsave').disabled = true;
+      callServer('teachSave', { semester: keep.t, academic_year: keep.y, rows: out }, 'กำลังบันทึก').then(function (r) { S.dirty = false; toast('บันทึกครูผู้สอน ' + r.saved + ' รายการแล้ว'); pageTeach(keep); })
+        .catch(function (e) { fail(e); if ($('tsave')) $('tsave').disabled = false; });
+    };
+  });
+}
+
+// ---------- ผู้ใช้งาน ----------
+function pageUsers() {
+  load('users', 'ผู้ใช้งาน', callServer('usersList'), function (rows) {
+    $('page').innerHTML = '<h1>ผู้ใช้งาน</h1><div class="bar"><button class="btn btn-primary" id="addU">เพิ่มผู้ใช้</button></div><div class="panel flush" id="tb">' + table([
+      { h: 'ชื่อผู้ใช้', k: 'username' }, { h: 'ชื่อ-สกุล', k: 'fullname' }, { h: 'ตำแหน่ง', k: 'position' }, { h: 'บทบาท', f: function (u) { return esc(ROLE_TH[u.role] || u.role); } },
+      { h: 'ห้องที่รับผิดชอบ', f: function (u) { return u.role === 'Teacher' ? esc(u.rooms || 'ยังไม่กำหนด') : 'ทุกห้อง'; } }, { h: 'ครูประจำชั้น', k: 'homeroom' },
+      { h: '', cls: 'act', f: function () { return btn('edit', 'แก้ไข') + btn('del', 'ลบ', 'outline-danger'); } }], rows, 'ยังไม่มีผู้ใช้') + '</div>';
+    $('addU').onclick = function () { userForm(null); };
+    onAct($('tb'), rows, { edit: userForm, del: function (u) {
+      if (confirm('ลบผู้ใช้ ' + u.username + ' หรือไม่')) callServer('userDelete', { username: u.username }, 'กำลังลบ').then(function () { toast('ลบแล้ว'); pageUsers(); }).catch(fail);
+    } });
+  });
+}
+function userForm(u) {
+  openForm(u ? 'แก้ไขผู้ใช้' : 'เพิ่มผู้ใช้', [
+    { k: 'username', label: 'ชื่อผู้ใช้', ro: !!u }, { k: 'password', label: u ? 'รหัสผ่านใหม่' : 'รหัสผ่าน', type: 'password', hint: u ? 'เว้นว่างถ้าไม่เปลี่ยน' : 'อย่างน้อย 8 ตัวอักษร' },
+    { k: 'fullname', label: 'ชื่อ-สกุล (พร้อมคำนำหน้า)' }, { k: 'position', label: 'ตำแหน่ง' },
+    { k: 'role', label: 'บทบาท', col: 4, list: ['Teacher', 'Admin', 'Viewer'].map(function (r) { return { value: r, label: ROLE_TH[r] }; }) },
+    { k: 'rooms', label: 'ห้องที่รับผิดชอบ (เฉพาะครู)', col: 4, hint: 'เช่น ม.1/1, ม.1/2' },
+    { k: 'homeroom', label: 'ครูประจำชั้นห้อง', col: 4, hint: 'กำหนดทีละห้องได้ที่เมนูครูประจำชั้น' }
+  ], u || {}, function (v) {
+    v._new = !u;
+    return callServer('userSave', v, 'กำลังบันทึก').then(function () { toast('บันทึกแล้ว'); pageUsers(); });
+  });
+}
+
+// ---------- ตั้งค่า ----------
+var CONFIG_FIELDS = [
+  { t: 'ข้อมูลสถานศึกษา', g: 'school', f: [['school_name', 'ชื่อสถานศึกษา', 8], ['school_code', 'รหัสสถานศึกษา', 4], ['school_address', 'ที่อยู่', 8], ['province', 'จังหวัด', 4],
+    ['logo_url', 'ลิงก์ตราโรงเรียนใน Google Drive (PNG/JPG)', 12]] },
+  { t: 'ผู้ลงนาม', g: 'school', f: [['director_name', 'ชื่อผู้อำนวยการ', 6], ['registrar_name', 'ชื่อนายทะเบียน', 6],
+    ['director_signature_url', 'ลิงก์ลายมือชื่อผู้อำนวยการ', 6], ['registrar_signature_url', 'ลิงก์ลายมือชื่อนายทะเบียน', 6]] },
+  { t: 'หัวหน้างานวิชาการ', g: 'settings', f: [['academic_head_name', 'ชื่อหัวหน้างานวิชาการ (ลงนามในแบบรายภาคเรียน เว้นว่างได้)', 12]] },
+  { t: 'เอกสาร', g: 'settings', f: [['current_academic_year', 'ปีการศึกษาปัจจุบัน', 4], ['watermark_text', 'ข้อความลายน้ำ', 8], ['affiliation', 'สังกัด (เช่น สำนักงานเขตพื้นที่การศึกษา)', 12], ['document_title', 'ชื่อเอกสารบนหัวกระดาษ', 8],
+    ['teacher_can_issue', 'ครูออกเอกสารของห้องตนเอง', 4, [{ value: '1', label: 'ได้' }, { value: '0', label: 'ไม่ได้ (เฉพาะผู้ดูแล)' }]]] },
+  { t: 'วิธีคิดผลการเรียนเฉลี่ย', g: 'settings', f: [['gpa_rounding', 'ทศนิยมตำแหน่งที่ 3', 6, [{ value: 'TRUNCATE', label: 'ตัดทิ้ง ไม่ปัดเศษ' }, { value: 'ROUND', label: 'ปัดเศษ' }]],
+    ['incomplete_policy', 'ผลการเรียน ร และ มส', 6, [{ value: 'EXCLUDE', label: 'ไม่นำมาคิดจนกว่าจะแก้' }, { value: 'ZERO', label: 'คิดเป็น 0' }]]] }
+];
+function pageConfig() {
+  load('config', 'ตั้งค่า', callServer('configGet'), function (d) {
+    var html = CONFIG_FIELDS.map(function (sec) {
+      return '<div class="panel"><h2>' + sec.t + '</h2><div class="row g-3">' + sec.f.map(function (f) {
+        var v = d[sec.g][f[0]], id = 'c_' + f[0];
+        return '<div class="col-md-' + f[2] + '"><label class="form-label mb-1" for="' + id + '">' + esc(f[1]) + '</label>' + (f[3] ? '<select class="form-select" id="' + id + '">' + options(f[3], v) + '</select>' :
+          '<input class="form-control" id="' + id + '" value="' + esc(v) + '">') + '</div>'; }).join('') +
+        (sec.g === 'school' && sec.t.indexOf('ข้อมูล') === 0 ? '<div class="col-md-4"><label class="form-label mb-1" for="c_academic_office_no">รหัสหน่วยงานในเลขที่เอกสาร</label><input class="form-control" id="c_academic_office_no" value="' + esc(d.school.academic_office_no) + '"><div class="form-text">ตัวเลขหลัง “ที่ ศธ” เช่น 04999</div></div>' : '') +
+        '</div></div>'; }).join('');
+    $('page').innerHTML = '<h1>ตั้งค่า</h1><form id="cfg">' + html + '<div class="d-flex gap-2"><button class="btn btn-primary">บันทึกการตั้งค่า</button><button type="button" class="btn btn-outline-primary" id="recalc">คำนวณ GPA ใหม่ทั้งหมด</button></div></form>';
+    $('cfg').onsubmit = function (e) {
+      e.preventDefault();
+      var out = { school: { academic_office_no: $('c_academic_office_no').value }, settings: {} };
+      CONFIG_FIELDS.forEach(function (sec) { sec.f.forEach(function (f) { out[sec.g][f[0]] = $('c_' + f[0]).value; }); });
+      callServer('configSave', out, 'กำลังบันทึก').then(function (r) { S.meta = r.meta; toast('บันทึกการตั้งค่าแล้ว'); }).catch(fail);
+    };
+    $('recalc').onclick = function () { callServer('gpaRecalcAll', {}, 'กำลังคำนวณ').then(function () { toast('คำนวณ GPA ใหม่แล้ว'); }).catch(fail); };
+  });
+}
+
+// ---------- ประวัติการใช้งาน ----------
+function pageAudit() {
+  $('page').innerHTML = '<h1>ประวัติการใช้งาน</h1><form class="bar" id="af"><div class="grow"><label for="aq">ค้นหา</label><input class="form-control" id="aq" type="search" placeholder="ชื่อผู้ใช้ เลขที่เอกสาร หรือรายการ"></div>' +
+    '<div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="ad"><label class="form-check-label" for="ad">เฉพาะเอกสาร</label></div><button class="btn btn-primary">ค้นหา</button></form><div id="ainfo" class="mb-2 text-secondary"></div><div class="panel flush" id="tb"></div>';
+  function run() {
+    callServer('auditList', { q: $('aq').value, docs_only: $('ad').checked }).then(function (d) {
+      if (S.page !== 'audit') return;
+      $('ainfo').textContent = 'พบ ' + d.total + ' รายการ' + (d.total > 300 ? ' แสดง 300 รายการล่าสุด' : '');
+      $('tb').innerHTML = table([{ h: 'เวลา', k: 'timestamp' }, { h: 'ผู้ใช้', k: 'username' }, { h: 'รายการ', k: 'action' }, { h: 'เป้าหมาย', k: 'target' }, { h: 'รายละเอียด', k: 'detail' }], d.rows, 'ไม่พบประวัติ');
+    }).catch(fail);
+  }
+  $('af').onsubmit = function (e) { e.preventDefault(); run(); };
+  $('ad').onchange = run;
+  run();
+}
+
+// ---------- เริ่มทำงาน ----------
+document.addEventListener('DOMContentLoaded', function () {
+  $('loginForm').onsubmit = function (e) {
+    e.preventDefault();
+    $('loginError').hidden = true;
+    callServer('login', { username: $('lgUser').value, password: $('lgPass').value }, 'กำลังเข้าสู่ระบบ').then(function (d) {
+      S.token = d.token; store(d.token); $('lgPass').value = ''; enter(d);
+    }).catch(function (e) { $('loginError').textContent = e.message; $('loginError').hidden = false; });
+  };
+  $('sideNav').onclick = function (e) { var b = e.target.closest('[data-page]'); if (b) go(b.getAttribute('data-page')); };
+  $('menuBtn').onclick = function () { $('menuBtn').setAttribute('aria-expanded', String($('sideNav').classList.toggle('open'))); };
+  $('logoutBtn').onclick = function () {
+    if (S.dirty && !confirm('มีข้อมูลที่ยังไม่บันทึก ต้องการออกจากระบบหรือไม่')) return;
+    callServer('logout').catch(function () { /* session หมดอายุอยู่แล้ว ออกได้เลย */ }).then(function () { showLogin(); });
+  };
+  $('pwBtn').onclick = function () {
+    openForm('เปลี่ยนรหัสผ่าน', [{ k: 'old_password', label: 'รหัสผ่านเดิม', type: 'password', col: 12 }, { k: 'new_password', label: 'รหัสผ่านใหม่', type: 'password', col: 12, hint: 'อย่างน้อย 8 ตัวอักษร' },
+      { k: 'again', label: 'รหัสผ่านใหม่อีกครั้ง', type: 'password', col: 12 }], {}, function (v) {
+      if (v.new_password !== v.again) return Promise.reject(new Error('รหัสผ่านใหม่สองช่องไม่ตรงกัน'));
+      return callServer('changePassword', v, 'กำลังบันทึก').then(function () { toast('เปลี่ยนรหัสผ่านแล้ว'); });
+    });
+  };
+  $('dlgForm').onsubmit = function (e) { e.preventDefault(); if (dlgSubmit) dlgSubmit(); };
+  window.addEventListener('beforeunload', function (e) { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  callServer('publicInfo').then(function (d) { if (d.school_name) $('loginSchool').textContent = d.school_name; })
+    .catch(function (e) { $('loginError').textContent = e.message; $('loginError').hidden = false; });
+  S.token = stored();
+  if (S.token) callServer('me').then(enter).catch(function () { showLogin(); }); else showLogin();
+});
+</script>

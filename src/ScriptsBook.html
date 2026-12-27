@@ -1,0 +1,441 @@
+<script>
+/* ScriptsBook.html — สมุดรายวิชาและเวลาเรียน (ES5) */
+var BK = { year: '', sem: '1', room: '', subject: '', tab: 'plan' };   // จำตัวเลือกล่าสุดไว้ข้ามหน้า
+var CAT_TH = { before: 'ก่อนกลางภาค', mid: 'กลางภาค', after: 'หลังกลางภาค', final: 'ปลายภาค' };
+var CAT_KEYS = ['before', 'mid', 'after', 'final'];
+var BOOK_TABS = [['plan', 'ตัวชี้วัดและสัดส่วนคะแนน'], ['scores', 'คะแนนย่อย'], ['attend', 'เวลาเรียน'], ['inds', 'ผลตัวชี้วัด'],
+  ['character', 'คุณลักษณะอันพึงประสงค์'], ['reading', 'อ่าน คิดวิเคราะห์ เขียน'], ['competency', 'สมรรถนะสำคัญ'], ['print', 'พิมพ์ ปพ.5']];
+function leaveOk() { if (S.dirty && !confirm('มีข้อมูลที่ยังไม่บันทึก ต้องการออกจากส่วนนี้หรือไม่')) return false; S.dirty = false; return true; }
+function splitRoom(r) { var c = r.indexOf('/'); return { class_level: r.slice(0, c), room: r.slice(c + 1) }; }
+
+function pageBook() {
+  load('book', 'สมุดรายวิชา', Promise.all([callServer('subjectsList'), callServer('studentsList')]), function (d) {
+    var subs = d[0], rooms = uniq(d[1].map(function (s) { return s.class_level + '/' + s.room; }));
+    if (!rooms.length || !subs.length) {
+      $('page').innerHTML = '<h1>สมุดรายวิชา</h1><div class="panel empty">' + (rooms.length ? 'ยังไม่มีรายวิชา กรุณาให้ผู้ดูแลระบบเพิ่มรายวิชาก่อน' : 'ยังไม่มีนักเรียนในห้องที่คุณดูแล') + '</div>';
+      return;
+    }
+    var years = uniq(subs.map(function (s) { return s.academic_year; })).reverse();
+    $('page').innerHTML = '<h1>สมุดรายวิชา</h1><div class="bar"><div><label for="by">ปีการศึกษา</label><select class="form-select" id="by">' + options(years, BK.year || S.meta.year) +
+      '</select></div><div><label for="bt">ภาคเรียน</label><select class="form-select" id="bt">' + options(['1', '2'], BK.sem) + '</select></div><div><label for="br">ห้อง (ปัจจุบัน)</label><select class="form-select" id="br">' + options(rooms, BK.room) +
+      '</select></div><div class="grow"><label for="bs">รายวิชา</label><select class="form-select" id="bs"></select></div></div>' +
+      '<div class="tabs" role="tablist" id="btabs">' + BOOK_TABS.filter(function (t) { return t[0] !== 'print' || canEdit(); }).map(function (t) { return '<button type="button" role="tab" data-tab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div><div id="bwho" class="no-print"></div><div id="bbox"></div>';
+    var seq = 0;
+    function fill() {
+      $('bs').innerHTML = options(subjectChoices(subs, $('by').value, $('bt').value, $('br').value), BK.subject);
+    }
+    function keep() { BK.year = $('by').value; BK.sem = $('bt').value; BK.room = $('br').value; BK.subject = $('bs').value; }
+    function paintTabs() {
+      var b = $('btabs').querySelectorAll('[data-tab]');
+      for (var i = 0; i < b.length; i++) b[i].setAttribute('aria-selected', String(b[i].getAttribute('data-tab') === BK.tab));
+    }
+    function draw() {
+      var my = ++seq, box = $('bbox');
+      paintTabs();
+      if (!BK.subject) { box.innerHTML = '<div class="panel empty">ไม่มีรายวิชาที่คุณเปิดได้ในห้องและภาคเรียนนี้</div>'; $('bwho').innerHTML = ''; return; }
+      var t = teachOf(subs.filter(function (s) { return s.subject_code === BK.subject && s.semester === BK.sem && s.academic_year === BK.year; })[0], BK.room);
+      BK.ro = t.access !== 'edit';
+      $('bwho').innerHTML = t.names.length ? '<p class="mb-3"><b>ครูผู้สอน</b> ' + esc(t.names.join(', ')) + (BK.ro && canEdit() ? ' (คุณดูและพิมพ์ได้ แก้ได้เฉพาะครูผู้สอน)' : '') + '</p>' : '';
+      var key = merge(splitRoom(BK.room), { subject_code: BK.subject, semester: BK.sem, academic_year: BK.year });
+      if (BK.tab === 'attend') { attendView(box, key); return; }
+      if (BK.tab === 'print') { printView(box, key); return; }
+      callServer('bookLoad', key).then(function (b) {
+        if (my !== seq || S.page !== 'book') return;
+        box.oninput = box.onchange = box.onclick = null;
+        ({ plan: planView, scores: scoresView, inds: indsView }[BK.tab] || qualityView)(box, b, key, draw);
+      }).catch(function (e) { if (my === seq && S.page === 'book') box.innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; });
+    }
+    ['by', 'bt', 'br', 'bs'].forEach(function (id) { $(id).onchange = function () {
+      if (!leaveOk()) { this.value = { by: BK.year, bt: BK.sem, br: BK.room, bs: BK.subject }[id]; return; }
+      if (id !== 'bs') fill();
+      keep(); draw();
+    }; });
+    $('btabs').onclick = function (e) { var b = e.target.closest('[data-tab]'); if (b && leaveOk()) { BK.tab = b.getAttribute('data-tab'); draw(); } };
+    fill(); keep(); draw();
+  });
+}
+
+// ---------- ตารางกรอกที่ใช้ร่วมกันทุกแท็บ ----------
+/**
+ * cols = [{k, h, max, list, first(row)}] ช่องกรอก, tail = [{h, id}] ช่องที่คำนวณให้
+ * o = {get(row,k), calc(values,row)=>{id: ข้อความ}, save(rows)=>Promise, done, all: แถวใส่ให้ทุกคน, empty}
+ */
+function entryGrid(box, rows, cols, tail, o) {
+  var can = canEdit() && !BK.ro, dis = can ? '' : ' disabled';
+  if (!rows.length) { box.innerHTML = '<div class="panel empty">ไม่มีนักเรียนที่กำลังศึกษาในห้องนี้</div>'; return; }
+  function ctl(c, v, attr, label, r) {
+    return c.list ? '<select class="form-select" ' + attr + ' aria-label="' + esc(label) + '"' + dis + '>' + options(c.list, v, r && c.first ? c.first(r) : '-') + '</select>' :
+      '<input class="form-control score" inputmode="decimal" ' + attr + ' aria-label="' + esc(label) + '" value="' + esc(v) + '"' + dis + '>';
+  }
+  box.innerHTML = (o.note || '') + '<div class="panel flush entry"><table class="table"><thead><tr><th>นักเรียน</th>' + tail.map(function (t) { return '<th class="num">' + esc(t.h) + '</th>'; }).join('') + cols.map(function (c) { return '<th title="' + esc(c.title || '') + '">' + esc(c.h) + (c.sub ? '<br><small>' + esc(c.sub) + '</small>' : '') + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    (o.all && can ? '<tr class="all"><td><b>ใส่ให้ทุกคน</b></td>' + tail.map(function () { return '<td></td>'; }).join('') + cols.map(function (c) { return '<td>' + ctl(c, '', 'data-all="' + c.k + '"', 'ใส่ ' + c.h + ' ให้ทุกคน') + '</td>'; }).join('') + '</tr>' : '') +
+    rows.map(function (r, i) {
+      return '<tr data-i="' + i + '"><td>' + esc(r.student_id) + '<br>' + esc(r.name) + '</td>' + tail.map(function (t) { return '<td class="num" data-t="' + t.id + '"></td>'; }).join('') + cols.map(function (c) { return '<td>' + ctl(c, o.get(r, c.k), 'data-f="' + c.k + '"', c.h + ' ' + r.name, r) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>' +
+    (can ? '<div class="d-flex flex-wrap gap-3 align-items-center"><button class="btn btn-primary" data-save disabled>บันทึก</button><span class="text-secondary">' + (o.hint || 'วางข้อมูลหลายช่องจาก Excel ได้') + '</span></div>' : '');
+  var tb = box.querySelector('tbody'), trs = tb.querySelectorAll('tr[data-i]'), save = box.querySelector('[data-save]'), orig = [];
+  function cell(tr, k) { return tr.querySelector('[data-f="' + k + '"]'); }
+  function values(tr) { var v = {}; cols.forEach(function (c) { v[c.k] = cell(tr, c.k).value.trim(); }); return v; }
+  function bad(c, v) { return !c.list && v !== '' && (isNaN(Number(v)) || Number(v) < 0 || Number(v) > c.max); }
+  function paint(i) {
+    var tr = trs[i], v = values(tr), out = o.calc ? o.calc(v, rows[i], tr) : {};
+    cols.forEach(function (c) { cell(tr, c.k).classList.toggle('is-invalid', bad(c, v[c.k])); });
+    tail.forEach(function (t) { tr.querySelector('[data-t="' + t.id + '"]').textContent = out[t.id] === undefined ? '' : out[t.id]; });
+    tr.classList.toggle('dirty', orig[i] !== undefined && JSON.stringify(v) !== orig[i]);
+  }
+  function state() {
+    S.dirty = !!tb.querySelector('tr.dirty');
+    if (save) save.disabled = !S.dirty || !!tb.querySelector('.is-invalid');
+  }
+  for (var i = 0; i < trs.length; i++) { paint(i); orig[i] = JSON.stringify(values(trs[i])); }
+  if (!can) return;
+  tb.oninput = tb.onchange = function (e) {
+    var k = e.target.getAttribute('data-all');
+    if (k) { for (var i = 0; i < trs.length; i++) { cell(trs[i], k).value = e.target.value; paint(i); } } else paint(+e.target.closest('tr').getAttribute('data-i'));
+    state();
+  };
+  tb.onkeydown = function (e) {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    var n = trs[+(e.target.closest('tr').getAttribute('data-i') || -1) + 1];
+    if (n && e.target.getAttribute('data-f')) cell(n, e.target.getAttribute('data-f')).focus();
+  };
+  tb.addEventListener('paste', function (e) {
+    var txt = e.clipboardData.getData('text'), f = e.target.getAttribute('data-f');
+    if (!f || !/[\n\t]/.test(txt.trim())) return;
+    e.preventDefault();
+    var r0 = +e.target.closest('tr').getAttribute('data-i'), c0 = cols.map(function (c) { return c.k; }).indexOf(f), skipped = 0;
+    var lines = txt.replace(/\r/g, '').replace(/\n+$/, '').split('\n');
+    lines.forEach(function (line, y) {
+      if (!trs[r0 + y]) { skipped++; return; }
+      line.split('\t').forEach(function (v, x) {
+        var c = cols[c0 + x];
+        if (!c) return;
+        var el = cell(trs[r0 + y], c.k);
+        el.value = v.trim();
+        if (c.list && el.selectedIndex < 0) el.value = '';
+      });
+      paint(r0 + y);
+    });
+    state();
+    if (skipped) toast('ข้อมูลที่วางมี ' + lines.length + ' แถว เกินจำนวนนักเรียน กรุณาตรวจลำดับรายชื่อ', true);
+  });
+  save.onclick = function () {
+    var out = [];
+    for (var i = 0; i < trs.length; i++) if (trs[i].classList.contains('dirty')) out.push({ id: rows[i].student_id, v: values(trs[i]) });
+    save.disabled = true;
+    o.save(out).then(function (d) { S.dirty = false; toast('บันทึก ' + d.saved + ' รายการแล้ว'); o.done(d.fresh); }).catch(function (e) { fail(e); state(); });
+  };
+}
+
+// ---------- แท็บ 1: ตัวชี้วัดและสัดส่วนคะแนน ----------
+function planView(box, b, key, reload) {
+  var p = b.plan, locked = b.plan_locked, dis = locked ? ' disabled' : '', tmp = 0;
+  var inds = p.indicators.slice(), items = p.items.slice();
+  box.innerHTML = (locked ? '<div class="alert alert-info">' + esc(locked) + '</div>' : '') +
+    (b.direct_grades && !p.items.length && !locked ? '<div class="alert alert-warning">วิชานี้มีผลการเรียนที่กรอกแบบคะแนนรวมไว้แล้ว ผลเดิมจะคงอยู่จนกว่าจะกรอกคะแนนย่อยของนักเรียนคนนั้น</div>' : '') +
+    '<div class="panel"><h2>สัดส่วนคะแนน</h2><div class="row g-3">' + CAT_KEYS.map(function (c) {
+      return '<div class="col-6 col-md-2"><label class="form-label mb-1" for="w_' + c + '">' + CAT_TH[c] + '</label><input class="form-control" id="w_' + c + '" inputmode="decimal" value="' + p.weights[c] + '"' + dis + '></div>'; }).join('') +
+    '<div class="col-md-4"><label class="form-label mb-1" for="wround">การปัดคะแนน</label><select class="form-select" id="wround"' + dis + '>' + options([{ value: 'FLOOR', label: 'ปัดลงเป็นจำนวนเต็ม' }, { value: 'DECIMAL', label: 'เก็บทศนิยม 2 ตำแหน่ง' }], p.rounding) +
+    '</select></div></div><p class="mt-2 mb-0" id="wsum" role="status"></p></div>' +
+    '<div class="panel"><h2>ตัวชี้วัด</h2><div id="indBox"></div>' + (locked ? '' : '<button type="button" class="btn btn-sm btn-outline-primary mt-2" id="addInd">เพิ่มตัวชี้วัด</button>' +
+      '<details class="mt-3"><summary>วางหลายตัวชี้วัดพร้อมกัน</summary><label class="form-label mt-2" for="indPaste">บรรทัดละหนึ่งตัวชี้วัด คัดลอก 3 คอลัมน์จาก Excel: รหัส, ข้อความ, ระหว่างทาง/ปลายทาง</label><textarea class="form-control" id="indPaste" rows="4"></textarea><button type="button" class="btn btn-sm btn-outline-primary mt-2" id="indAdd">เพิ่มจากข้อความ</button></details>') + '</div>' +
+    '<div class="panel"><h2>รายการคะแนนย่อย</h2><div id="itemBox"></div>' + (locked ? '' : '<button type="button" class="btn btn-sm btn-outline-primary mt-2" id="addItem">เพิ่มรายการคะแนน</button>') + '</div>' +
+    (locked ? '' : '<button type="button" class="btn btn-primary" id="planSave">บันทึกตัวชี้วัดและสัดส่วน</button>');
+
+  function sum() {
+    var t = 0, d = 0;
+    CAT_KEYS.forEach(function (c) { var n = Number($('w_' + c).value) || 0; t += n; if (c !== 'final') d += n; });
+    var miss = CAT_KEYS.filter(function (c) { return Number($('w_' + c).value) > 0 && !items.some(function (i) { return i.cat === c; }); });
+    $('wsum').textContent = 'ระหว่างภาค : ปลายภาค = ' + d + ' : ' + (Number($('w_final').value) || 0) + ' รวม ' + t + (t === 100 ? '' : ' (ต้องรวมได้ 100)') +
+      (items.length && miss.length ? ' ยังไม่มีรายการคะแนนในช่วง ' + miss.map(function (c) { return CAT_TH[c]; }).join(', ') + ' จึงยังตัดเกรดไม่ได้' : '');
+    $('wsum').className = 'mt-2 mb-0 ' + (t === 100 && !(items.length && miss.length) ? 'text-success' : 'text-danger');
+  }
+  function inp(list, i, f, v, w, extra) { return '<input class="form-control" style="min-width:' + w + 'px" data-l="' + list + '" data-n="' + i + '" data-p="' + f + '" value="' + esc(v) + '" ' + (extra || '') + dis + '>'; }
+  function del(list, i, name) { return locked ? '' : '<button type="button" class="btn btn-sm btn-outline-danger text-nowrap" data-del="' + list + '" data-n="' + i + '" aria-label="ลบ ' + esc(name) + '">ลบ</button>'; }
+  function drawInds() {
+    $('indBox').innerHTML = !inds.length ? '<p class="text-secondary">ยังไม่มีตัวชี้วัด</p>' : '<div style="overflow-x:auto"><table class="table"><thead><tr><th>รหัส</th><th>ข้อความ</th><th>ประเภท</th><th></th></tr></thead><tbody>' + inds.map(function (x, i) {
+      return '<tr><td>' + inp('ind', i, 'code', x.code, 130, 'aria-label="รหัสตัวชี้วัด"') + '</td><td style="width:60%">' + inp('ind', i, 'name', x.name, 260, 'aria-label="ข้อความตัวชี้วัด"') + '</td><td><select class="form-select" style="min-width:130px" aria-label="ประเภทตัวชี้วัด" data-l="ind" data-n="' + i + '" data-p="type"' + dis + '>' + options(['ระหว่างทาง', 'ปลายทาง'], x.type) + '</select></td><td>' + del('ind', i, x.code) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+  }
+  function drawItems() {
+    $('itemBox').innerHTML = !items.length ? '<p class="text-secondary">ยังไม่มีรายการคะแนนย่อย เช่น ใบงานที่ 1, สอบกลางภาค, สอบปลายภาค</p>' : '<div style="overflow-x:auto"><table class="table"><thead><tr><th>ช่วง</th><th>ชื่อรายการ</th><th>คะแนนเต็ม</th><th>ตัวชี้วัดที่วัด</th><th></th></tr></thead><tbody>' + items.map(function (x, i) {
+      return '<tr><td><select class="form-select" style="min-width:140px" aria-label="ช่วงคะแนน" data-l="item" data-n="' + i + '" data-p="cat"' + dis + '>' + options(CAT_KEYS.map(function (c) { return { value: c, label: CAT_TH[c] }; }), x.cat) + '</select></td><td>' + inp('item', i, 'name', x.name, 180, 'aria-label="ชื่อรายการคะแนน"') + '</td><td>' + inp('item', i, 'full', x.full, 80, 'inputmode="decimal" aria-label="คะแนนเต็ม"') + '</td><td><div class="chips">' +
+        (inds.map(function (d) { return '<label><input type="checkbox" data-link="' + i + '" value="' + esc(d.id) + '"' + ((x.inds || []).indexOf(d.id) >= 0 ? ' checked' : '') + dis + '> ' + esc(d.code || '(ไม่มีรหัส)') + '</label>'; }).join('') || '-') + '</div></td><td>' + del('item', i, x.name) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    sum();
+  }
+  drawInds(); drawItems();
+  if (locked) return;
+  function newInd(c, n, t) { inds.push({ id: 'new' + (++tmp), code: c, name: n, type: t }); }
+  function changed() { S.dirty = true; }
+  box.oninput = box.onchange = function (e) {
+    var t = e.target, l = t.getAttribute('data-l');
+    if (t.id === 'indPaste') return;
+    if (l) {
+      var o = (l === 'ind' ? inds : items)[+t.getAttribute('data-n')], copy = {};
+      copy[t.getAttribute('data-p')] = t.value;
+      (l === 'ind' ? inds : items)[+t.getAttribute('data-n')] = merge(o, copy);
+      if (e.type === 'change' && l === 'ind') drawItems();
+    } else if (t.hasAttribute('data-link')) {
+      var it = items[+t.getAttribute('data-link')], ids = (it.inds || []).filter(function (x) { return x !== t.value; });
+      if (t.checked) ids.push(t.value);
+      items[+t.getAttribute('data-link')] = merge(it, { inds: ids });
+    }
+    sum(); changed();
+  };
+  box.onclick = function (e) {
+    var d = e.target.closest('[data-del]');
+    if (d) {
+      var n = +d.getAttribute('data-n'), isInd = d.getAttribute('data-del') === 'ind', id = (isInd ? inds : items)[n].id;
+      var used = !isInd && b.rows.some(function (r) { return r.scores[id] !== undefined; });
+      if (used && !confirm('รายการนี้มีคะแนนแล้ว เมื่อบันทึก คะแนนของรายการนี้จะหายและเกรดจะคำนวณใหม่ ลบหรือไม่')) return;
+      (isInd ? inds : items).splice(n, 1);
+      drawInds(); drawItems(); changed();
+    }
+  };
+  $('addInd').onclick = function () { newInd('', '', 'ระหว่างทาง'); drawInds(); drawItems(); changed(); };
+  $('indAdd').onclick = function () {
+    var bad = 0, lines = $('indPaste').value.split('\n').filter(function (x) { return x.trim(); });
+    lines.forEach(function (line) {
+      var c = line.split('\t').map(function (x) { return x.trim(); });
+      if (c.length < 2) { bad++; return; }
+      newInd(c[0], c[1], /ปลาย/.test(c[2] || '') ? 'ปลายทาง' : 'ระหว่างทาง');
+    });
+    if (lines.length > bad) { $('indPaste').value = ''; drawInds(); drawItems(); changed(); }
+    toast('เพิ่ม ' + (lines.length - bad) + ' ตัวชี้วัด' + (bad ? ' ข้าม ' + bad + ' บรรทัดที่ไม่มีคอลัมน์ข้อความ' : ''), !!bad);
+  };
+  $('addItem').onclick = function () { items.push({ id: 'new' + (++tmp), cat: items.length ? items[items.length - 1].cat : 'before', name: '', full: 10, inds: [] }); drawItems(); changed(); };
+  $('planSave').onclick = function () {
+    var w = {};
+    CAT_KEYS.forEach(function (c) { w[c] = $('w_' + c).value; });
+    $('planSave').disabled = true;
+    callServer('planSave', merge(key, { weights: w, rounding: $('wround').value, items: items, indicators: inds }), 'กำลังบันทึก')
+      .then(function (r) { S.dirty = false; toast('บันทึกแล้ว'); remember('bookLoad', key, r.fresh); reload(); }).catch(function (e) { fail(e); if ($('planSave')) $('planSave').disabled = false; });
+  };
+}
+
+// ---------- แท็บ 2: คะแนนย่อย ----------
+function calcScore(p, v) {   // แสดงผลระหว่างพิมพ์ ผลจริงคำนวณซ้ำที่ server ด้วยกติกาเดียวกัน
+  var got = {}, full = {}, any = false, complete = true;
+  CAT_KEYS.forEach(function (c) { got[c] = 0; full[c] = 0; });
+  p.items.forEach(function (i) { var x = v[i.id]; full[i.cat] += Number(i.full); if (x === '' || x === undefined) { if (p.weights[i.cat] > 0) complete = false; } else { any = true; got[i.cat] += Number(x); } });
+  function part(c) { if (!p.weights[c]) return 0; if (!full[c]) { complete = false; return 0; } return got[c] / full[c] * p.weights[c]; }
+  function rd(x) { return p.rounding === 'FLOOR' ? Math.floor(x + 1e-9) : Math.round((x + 1e-9) * 100) / 100; }
+  var a = rd(part('before') + part('mid') + part('after')), f = rd(part('final')), t = Math.round((a + f) * 100) / 100;
+  return any && !isNaN(t) ? { during: a, final: f, total: t, grade: complete ? autoGrade(t) : '' } : { during: '', final: '', total: '', grade: '' };
+}
+function scoresView(box, b, key, reload) {
+  var p = b.plan;
+  if (!p.items.length) { box.innerHTML = '<div class="panel empty">ยังไม่มีรายการคะแนนย่อย กรุณากำหนดในแท็บ “ตัวชี้วัดและสัดส่วนคะแนน” ก่อน</div>'; return; }
+  var sorted = p.items.slice().sort(function (x, y) { return CAT_KEYS.indexOf(x.cat) - CAT_KEYS.indexOf(y.cat); });
+  var cols = sorted.map(function (i) { return { k: i.id, h: i.name, sub: CAT_TH[i.cat] + ' เต็ม ' + i.full, max: Number(i.full) }; });
+  cols.unshift({ k: 'grade_manual', h: 'ผลการเรียน', list: S.meta.grades, first: function () { return 'ตามคะแนน'; } });
+  var d = p.weights.before + p.weights.mid + p.weights.after;
+  var low = b.rows.filter(function (r) { return r.attend.percent !== '' && Number(r.attend.percent) < 80; });
+  entryGrid(box, b.rows, cols, [{ h: 'ระหว่างภาค (' + d + ')', id: 'during' }, { h: 'ปลายภาค (' + p.weights.final + ')', id: 'final' }, { h: 'รวม', id: 'total' }, { h: 'เวลาเรียน %', id: 'att' }], {
+    note: low.length ? '<div class="alert alert-warning">เวลาเรียนไม่ถึงร้อยละ 80: ' + low.map(function (r) { return esc(r.name) + ' (' + r.attend.percent + ')'; }).join(', ') + ' ระบบไม่ให้ มส อัตโนมัติ กรุณาเลือกผลการเรียนเอง</div>' : '',
+    get: function (r, k) { return k === 'grade_manual' ? r.grade_manual : r.scores[k] === undefined ? '' : r.scores[k]; },
+    calc: function (v, r, tr) {
+      var c = calcScore(p, v);
+      tr.querySelector('[data-f=grade_manual]').options[0].textContent = c.grade !== '' ? 'ตามคะแนน: ' + c.grade : c.total === '' ? 'ตามคะแนน' : 'คะแนนไม่ครบ';
+      return { during: c.during, final: c.final, total: c.total, att: r.attend.percent };
+    },
+    hint: 'เกรดออกเมื่อกรอกครบทุกรายการ ถ้าไม่ได้คะแนนให้ใส่ 0 วางหลายช่องจาก Excel ได้',
+    save: function (list) { return callServer('bookSave', merge(key, { part: 'scores', rows: list.map(function (x) { return { student_id: x.id, scores: x.v, grade_manual: x.v.grade_manual }; }) }), 'กำลังบันทึก'); }, done: function (f) { remember('bookLoad', key, f); reload(); }
+  });
+}
+
+// ---------- แท็บ ผลตัวชี้วัด ----------
+function indsView(box, b, key, reload) {
+  var list = b.plan.indicators;
+  if (!list.length) { box.innerHTML = '<div class="panel empty">ยังไม่มีตัวชี้วัด กรุณาเพิ่มในแท็บ “ตัวชี้วัดและสัดส่วนคะแนน” ก่อน</div>'; return; }
+  entryGrid(box, b.rows, list.map(function (i) { return { k: i.id, h: i.code, sub: i.type, title: i.name, list: ['ผ', 'มผ'], first: function (r) { return r.inds_auto[i.id] ? 'ตามคะแนน: ' + r.inds_auto[i.id] : '-'; } }; }), [{ h: 'สรุป', id: 'sum' }], {
+    all: true, get: function (r, k) { return r.inds[k] || ''; },
+    calc: function (v, r) {
+      var res = list.map(function (i) { return v[i.id] || r.inds_auto[i.id] || ''; });
+      return { sum: res.indexOf('มผ') >= 0 ? 'มผ' : res.indexOf('') >= 0 ? '-' : 'ผ' };
+    },
+    hint: 'ถ้าไม่เลือก ระบบใช้คะแนนย่อยที่ผูกกับตัวชี้วัด ตั้งแต่ร้อยละ 50 = ผ',
+    save: function (l) { return callServer('bookSave', merge(key, { part: 'inds', rows: l.map(function (x) { return { student_id: x.id, inds: x.v }; }) }), 'กำลังบันทึก'); }, done: function (f) { remember('bookLoad', key, f); reload(); }
+  });
+}
+
+// ---------- แท็บ คุณลักษณะ / การอ่าน / สมรรถนะ ----------
+function modeHigh(a) {
+  var n = {}, best = '';
+  a.forEach(function (v) { if (v !== '') n[v] = (n[v] || 0) + 1; });
+  Object.keys(n).forEach(function (k) { if (best === '' || n[k] > n[best] || (n[k] === n[best] && +k > +best)) best = k; });
+  return best;
+}
+function qualityView(box, b, key, reload) {
+  var kind = BK.tab, def = b.defs[kind];
+  entryGrid(box, b.rows, def.items.map(function (n, i) { return { k: String(i), h: n, list: ['3', '2', '1', '0'] }; }), [{ h: 'สรุป', id: 'sum' }], {
+    all: true, get: function (r, k) { return r[kind][+k]; },
+    calc: function (v) { var m = modeHigh(def.items.map(function (n, i) { return v[i]; })); return { sum: m === '' ? '-' : def.levels[m] }; },
+    note: '<p class="text-secondary">' + esc(def.label) + ': ' + def.levels.map(function (l, i) { return i + ' = ' + l; }).join(', ') + ' สรุปด้วยคะแนนที่พบบ่อยที่สุด ถ้าเท่ากันใช้ค่าที่สูงกว่า</p>',
+    save: function (l) { return callServer('bookSave', merge(key, { part: kind, rows: l.map(function (x) { return { student_id: x.id, values: def.items.map(function (n, i) { return x.v[i]; }) }; }) }), 'กำลังบันทึก'); }, done: function (f) { remember('bookLoad', key, f); reload(); }
+  });
+}
+
+// ---------- เวลาเรียน (ใช้ทั้งรายวิชาและรายวัน) ----------
+function pageDaily() {
+  load('daily', 'เวลาเรียนรายวัน', callServer('studentsList'), function (st) {
+    var rooms = uniq(st.map(function (s) { return s.class_level + '/' + s.room; }));
+    if (!rooms.length) { $('page').innerHTML = '<h1>เวลาเรียนรายวัน</h1><div class="panel empty">ยังไม่มีนักเรียนในห้องที่คุณดูแล</div>'; return; }
+    $('page').innerHTML = '<h1>เวลาเรียนรายวัน</h1><div class="bar"><div><label for="ay">ปีการศึกษา</label><input class="form-control" id="ay" inputmode="numeric" maxlength="4" size="6" value="' + esc(BK.year || S.meta.year) + '"></div><div><label for="at">ภาคเรียน</label><select class="form-select" id="at">' + options(['1', '2'], BK.sem) +
+      '</select></div><div><label for="ar">ห้อง</label><select class="form-select" id="ar">' + options(rooms, BK.room) + '</select></div></div><div id="abox"></div>';
+    function draw() { attendView($('abox'), merge(splitRoom(BK.room), { subject_code: '', semester: BK.sem, academic_year: BK.year })); }
+    function keep() { BK.year = $('ay').value.trim(); BK.sem = $('at').value; BK.room = $('ar').value; }
+    ['ay', 'at', 'ar'].forEach(function (id) { $(id).onchange = function () {
+      if (!leaveOk()) { this.value = { ay: BK.year, at: BK.sem, ar: BK.room }[id]; return; }
+      keep(); draw();
+    }; });
+    keep(); draw();
+  });
+}
+var DAY_TH = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'], DAY_SHORT = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+function weekday(iso) { return new Date(iso + 'T00:00:00Z').getUTCDay(); }
+/** วันเรียนทั้งหมดของภาคเรียนตามที่กำหนด ไม่รวมวันที่งด */
+function classDates(sc) {
+  var out = [];
+  if (!sc || !sc.exists || !sc.start_date || !sc.end_date) return out;
+  for (var t = new Date(sc.start_date + 'T00:00:00Z'), n = 0; n < 310; n++, t.setUTCDate(t.getUTCDate() + 1)) {
+    var iso = t.toISOString().slice(0, 10);
+    if (iso > sc.end_date) break;
+    if (sc.days[t.getUTCDay()] && sc.skip_dates.indexOf(iso) < 0) out.push(iso);
+  }
+  return out;
+}
+function daysText(sc) {
+  return !sc || !sc.exists ? '' : [1, 2, 3, 4, 5, 6, 0].filter(function (d) { return sc.days[d]; }).map(function (d) { return DAY_TH[d] + ' ' + sc.days[d] + ' ชม.'; }).join(', ');
+}
+/** วันที่เปิดให้ก่อน: วันนี้ถ้ามีเรียน ไม่เช่นนั้นเป็นวันเรียนล่าสุดที่ผ่านมา */
+function firstDate(d) { var p = classDates(d.schedule).filter(function (x) { return x <= d.today; }); return p.length ? p[p.length - 1] : d.today; }
+
+function schedulePanel(d, can) {
+  var sc = d.schedule, dis = can ? '' : ' disabled', all = classDates(sc), hours = 0;
+  all.forEach(function (x) { hours += sc.days[weekday(x)]; });
+  return '<details class="panel" id="schBox"' + (sc.exists ? '' : ' open') + '><summary><b>วันเรียนของรายวิชา</b> ' + (sc.exists ? esc(daysText(sc)) + ' (ทั้งภาค ' + all.length + ' ครั้ง ' + hours + ' ชั่วโมง)' : 'ยังไม่ได้กำหนด') + '</summary>' +
+    '<div class="days mt-3">' + [1, 2, 3, 4, 5, 6, 0].map(function (n) {
+      return '<div><label><input type="checkbox" data-day="' + n + '"' + (sc.days[n] ? ' checked' : '') + dis + '> ' + DAY_TH[n] + '</label><input class="form-control" data-hour="' + n + '" inputmode="decimal" aria-label="ชั่วโมงวัน' + DAY_TH[n] + '" value="' + (sc.days[n] || '') + '"' + (sc.days[n] ? dis : ' disabled') + '><small>ชั่วโมง</small></div>'; }).join('') + '</div>' +
+    '<div class="bar mt-3 mb-0"><div><label for="sst">เรียนวันแรก</label><input class="form-control" type="date" id="sst" value="' + esc(sc.start_date) + '"' + dis + '></div><div><label for="sen">เรียนวันสุดท้าย</label><input class="form-control" type="date" id="sen" value="' + esc(sc.end_date) + '"' + dis + '></div>' +
+    (can ? '<button type="button" class="btn btn-outline-primary" id="ssave">บันทึกวันเรียน</button>' : '') + '</div>' +
+    (sc.skip_dates.length ? '<p class="mt-3 mb-1">วันที่ไม่มีเรียน' + (can ? ' (กดเพื่อนำกลับ)' : '') + '</p><div class="chips">' + sc.skip_dates.map(function (x) { return '<button type="button" class="btn btn-sm btn-outline-secondary" data-unskip="' + x + '"' + dis + '>' + DAY_SHORT[weekday(x)] + ' ' + beDate(x) + '</button>'; }).join('') + '</div>' : '') + '</details>';
+}
+
+function attendView(box, key, date) {
+  var page = S.page, tab = BK.tab, stamp = JSON.stringify(key);
+  box.setAttribute('data-key', stamp); box.oninput = box.onchange = box.onclick = null;
+  callServer('attendLoad', key).then(function (d) {
+    if (S.page !== page || (page === 'book' && BK.tab !== tab) || box.getAttribute('data-key') !== stamp) return;
+    drawAttend(box, key, d, date || firstDate(d));
+  }).catch(function (e) { if (S.page === page) box.innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; });
+}
+/**
+ * สถานะที่อีกฝั่งบอก {รหัสนักเรียน: สถานะ} เฉพาะคนที่ไม่ใช่ "มา"
+ * รายวิชา = ตามรายวัน, รายวัน = เฉพาะคนที่ไม่เข้าเรียนเลยทุกวิชาที่เช็กแล้วในวันนั้น
+ */
+function linkedMarks(d, date, daily) {
+  var k = (d.link || {})[date], out = {};
+  if (!k) return out;
+  d.rows.forEach(function (r) {
+    if (!daily) { if (k.marks[r.student_id]) out[r.student_id] = k.marks[r.student_id]; return; }
+    var count = {}, best = '', list = k.by[r.student_id] || [];
+    if (list.length < k.n) return;
+    list.forEach(function (x) { if (x[1] !== 'ไม่นับ') count[x[1]] = (count[x[1]] || 0) + 1; });
+    ['ขาด', 'ลา', 'ป่วย'].forEach(function (m) { if (count[m] && (!best || count[m] > count[best])) best = m; });
+    if (best) out[r.student_id] = best;
+  });
+  return out;
+}
+function drawAttend(box, key, d, date) {
+  var daily = !key.subject_code, can = canEdit() && (daily || !BK.ro), cur = d.sessions.filter(function (s) { return s.date === date; })[0], marks = merge(cur ? cur.marks : {}, {}), unit = daily ? 'วัน' : 'ชั่วโมง';
+  if (!d.rows.length) { box.innerHTML = '<div class="panel empty">ไม่มีนักเรียนที่กำลังศึกษาในห้องนี้</div>'; return; }
+  var choice = [''].concat(d.marks), sc = d.schedule, plan = classDates(sc), planned = plan.indexOf(date) >= 0, done = {};
+  d.sessions.forEach(function (s) { done[s.date] = Object.keys(s.marks).length + 1; });
+  // รวมวันที่บันทึกแล้วกับวันเรียนที่ผ่านมาแต่ยังไม่บันทึก
+  var past = uniq(d.sessions.map(function (s) { return s.date; }).concat((daily ? Object.keys(d.link || {}) : plan).filter(function (x) { return x <= d.today; })));
+  var pending = past.filter(function (x) { return !done[x]; }), at = past.indexOf(date);
+  var other = (d.link || {})[date], linked = linkedMarks(d, date, daily), from = daily ? 'เวลาเรียนรายวิชา' : 'เวลาเรียนรายวัน', note = '';
+  if (!cur) marks = merge(linked, {});   // ยังไม่บันทึก: เติมให้ก่อน ครูตรวจแล้วจึงบันทึก
+  var differ = d.rows.filter(function (r) { return linked[r.student_id] && linked[r.student_id] !== (marks[r.student_id] || ''); });
+  if (!cur && Object.keys(linked).length) note = '<div class="alert alert-info">เติมสถานะจาก' + from + 'ให้แล้ว ' + Object.keys(linked).length + ' คน' + (can ? ' ตรวจแล้วกดบันทึก' : ' (ยังไม่บันทึก)') + '</div>';
+  else if (differ.length) note = '<div class="alert alert-warning">ไม่ตรงกับ' + from + ' ' + differ.length + ' คน: ' + differ.map(function (r) { return esc(r.name + ' (' + linked[r.student_id] + ')'); }).join(', ') + (can ? ' <button type="button" class="btn btn-sm btn-outline-primary ms-2" id="alink">ปรับให้ตรงกัน</button>' : '') + '</div>';
+  function otherText(r) {
+    if (!other) return '<span class="text-secondary">ยังไม่เช็ก</span>';
+    if (!daily) return esc(other.marks[r.student_id] || 'มา');
+    var x = other.by[r.student_id] || [];
+    return x.length ? x.map(function (a) { return esc(a[0] + ' ' + a[1]); }).join('<br>') : 'เข้าครบ ' + other.n + ' วิชา';
+  }
+  var showOther = Object.keys(d.link || {}).length > 0;
+  var defHours = cur ? cur.hours : (sc && sc.days[weekday(date)]) || 1;
+  // วันเรียนที่ยังไม่บันทึกและครูประจำชั้นเช็กรายวันไว้แล้ว
+  var pull = daily ? [] : pending.filter(function (x) { return d.link[x]; }), wait = pending.length - pull.length;
+  var pullBox = daily || !can ? '' : !sc.exists ? '<p class="text-secondary">กำหนดวันเรียนก่อน จึงจะดึงเวลาเรียนจากครูประจำชั้นได้</p>' :
+    pull.length ? '<div class="alert alert-info">ครูประจำชั้นเช็กรายวันไว้แล้วในวันเรียนที่ยังไม่บันทึก ' + pull.length + ' ครั้ง <button type="button" class="btn btn-sm btn-primary ms-2" id="apull">ดึงเวลาเรียนจากครูประจำชั้น</button>' + (wait ? '<br>อีก ' + wait + ' ครั้งครูประจำชั้นยังไม่ได้เช็ก' : '') + '</div>' :
+    wait ? '<p class="text-secondary">ยังดึงจากครูประจำชั้นไม่ได้ เพราะยังไม่ได้เช็กรายวันใน ' + wait + ' วันเรียนที่ค้างอยู่</p>' : '';
+  box.innerHTML = (sc ? schedulePanel(d, can) : '') + pullBox + '<div class="bar"><div><label for="adate">วันที่</label><input class="form-control" type="date" id="adate" max="' + d.today + '" value="' + date + '"></div>' +
+    (daily ? '' : '<div><label for="ahours">จำนวนชั่วโมง</label><input class="form-control" id="ahours" inputmode="decimal" size="6" value="' + defHours + '"' + (can ? '' : ' disabled') + '></div>') +
+    (past.length ? '<button type="button" class="btn btn-outline-primary" data-d="' + (past[at - 1] || '') + '"' + (at > 0 ? '' : ' disabled') + '>ครั้งก่อน</button><button type="button" class="btn btn-outline-primary" data-d="' + (past[at + 1] || '') + '"' + (at >= 0 && at < past.length - 1 ? '' : ' disabled') + '>ครั้งถัดไป</button>' : '') +
+    '<div class="pb-2"><b>วัน' + DAY_TH[weekday(date)] + 'ที่ ' + esc(thaiDate(date)) + '</b> ' + (cur ? 'บันทึกแล้ว' : 'ยังไม่ได้บันทึก') + (sc && sc.exists && !planned ? ' (นอกวันเรียนที่กำหนด)' : '') + '</div></div>' + note +
+    '<div class="panel flush"><table class="table"><thead><tr><th>นักเรียน</th><th>สถานะวันนี้</th>' + (showOther ? '<th>' + (daily ? 'รายวิชา' : 'รายวัน') + '</th>' : '') + '<th class="num">มา / เต็ม (' + unit + ')</th><th class="num">ป่วย</th><th class="num">ลา</th><th class="num">ขาด</th><th class="num">ร้อยละ</th></tr></thead><tbody>' + d.rows.map(function (r, i) {
+      return '<tr data-i="' + i + '"><td>' + esc(r.student_id + ' ' + r.name) + '</td><td><div class="marks" role="group" aria-label="สถานะ ' + esc(r.name) + '">' + choice.map(function (m) {
+        return '<button type="button" data-m="' + m + '" aria-pressed="' + ((marks[r.student_id] || '') === m) + '"' + (can ? '' : ' disabled') + '>' + (m || 'มา') + '</button>'; }).join('') + '</div></td>' + (showOther ? '<td>' + otherText(r) + '</td>' : '') + '<td class="num">' + r.stats.present + ' / ' + r.stats.full + '</td><td class="num">' + r.stats.sick + '</td><td class="num">' + r.stats.leave + '</td><td class="num">' + r.stats.absent + '</td><td class="num' + (r.stats.percent !== '' && +r.stats.percent < 80 ? ' text-danger fw-bold' : '') + '">' + (r.stats.percent || '-') + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+    (can ? '<div class="d-flex flex-wrap gap-3 align-items-center mb-4"><button type="button" class="btn btn-primary" id="asave">บันทึกเวลาเรียน</button>' + (cur ? '<button type="button" class="btn btn-outline-danger" id="adel">ลบวันนี้</button>' : planned ? '<button type="button" class="btn btn-outline-secondary" id="askip">ไม่มีเรียนวันนี้</button>' : '') + '<span class="text-secondary">ทุกคนเป็น “มา” อยู่แล้ว กดเฉพาะคนที่ไม่มา</span></div>' : '') +
+    '<h2>บันทึกแล้ว ' + d.sessions.length + ' ครั้ง' + (pending.length ? ' ค้างบันทึก ' + pending.length + ' ครั้ง' : '') + '</h2><div class="chips">' + (past.map(function (x) {
+      return '<button type="button" class="btn btn-sm ' + (x === date ? 'btn-primary' : done[x] ? 'btn-outline-primary' : 'btn-outline-warning pend') + '" data-d="' + x + '">' + DAY_SHORT[weekday(x)] + ' ' + esc(beDate(x)) + (done[x] > 1 ? ' (' + (done[x] - 1) + ')' : done[x] ? '' : ' ยังไม่บันทึก') + '</button>'; }).join('') || 'ยังไม่มี') + '</div>';
+  function open(x) { if (x && leaveOk()) drawAttend(box, key, d, x); else $('adate').value = date; }
+  $('adate').onchange = function () { open(this.value); };
+  var markEdit = false, schEdit = false;   // แยกกัน เพื่อเตือนเมื่อบันทึกส่วนหนึ่งขณะอีกส่วนยังค้าง
+  function saveSchedule(days, st, en, skip, msg, next) {
+    callServer('scheduleSave', merge(key, { days: days, start_date: st, end_date: en, skip_dates: skip }), 'กำลังบันทึก')
+      .then(function (r) { S.dirty = false; toast(msg); remember('attendLoad', key, r.fresh); attendView(box, key, next); }).catch(fail);
+  }
+  if ($('schBox')) $('schBox').onchange = function (e) {
+    var n = e.target.getAttribute('data-day'), h;
+    if (n) { h = $('schBox').querySelector('[data-hour="' + n + '"]'); h.disabled = !e.target.checked; h.value = e.target.checked ? h.value || '1' : ''; }
+    S.dirty = schEdit = true;
+  };
+  if ($('ssave')) $('ssave').onclick = function () {
+    if (markEdit && !confirm('การเช็กชื่อที่ยังไม่บันทึกจะหายไป ต้องการบันทึกวันเรียนหรือไม่')) return;
+    var days = {}, on = $('schBox').querySelectorAll('[data-day]:checked');
+    for (var i = 0; i < on.length; i++) { var n = on[i].getAttribute('data-day'); days[n] = $('schBox').querySelector('[data-hour="' + n + '"]').value || '0'; }
+    saveSchedule(days, $('sst').value, $('sen').value, sc.skip_dates, 'บันทึกวันเรียนแล้ว');
+  };
+  if ($('askip')) $('askip').onclick = function () { if (leaveOk()) saveSchedule(sc.days, sc.start_date, sc.end_date, sc.skip_dates.concat([date]), 'ตัดวันที่ ' + beDate(date) + ' ออกจากวันเรียนแล้ว'); };
+  if ($('ahours')) $('ahours').oninput = function () { S.dirty = markEdit = true; };
+  box.onclick = function (e) {
+    var m = e.target.closest('[data-m]'), s = e.target.closest('[data-d]'), u = e.target.closest('[data-unskip]');
+    if (u) { if (leaveOk()) saveSchedule(sc.days, sc.start_date, sc.end_date, sc.skip_dates.filter(function (x) { return x !== u.getAttribute('data-unskip'); }), 'นำวันเรียนกลับมาแล้ว'); return; }
+    if (s) { open(s.getAttribute('data-d')); return; }
+    if (!m || !can) return;
+    setMark(m);
+  };
+  function setMark(m) {
+    var id = d.rows[+m.closest('tr').getAttribute('data-i')].student_id, all = m.parentNode.children;
+    marks[id] = m.getAttribute('data-m');
+    for (var i = 0; i < all.length; i++) all[i].setAttribute('aria-pressed', String(all[i] === m));
+    S.dirty = markEdit = true;
+  }
+  if (!can) return;
+  if ($('apull')) $('apull').onclick = function () {
+    if (!leaveOk() || !confirm('ดึงเวลาเรียน ' + pull.length + ' ครั้งจากครูประจำชั้นและบันทึกเป็นเวลาเรียนของวิชานี้\nคนที่มาโรงเรียนจะนับว่าเข้าเรียน ถ้ามีคนไม่เข้าคาบ ให้แก้รายวันภายหลัง\nวันที่บันทึกไว้แล้วจะไม่เปลี่ยน')) return;
+    $('apull').disabled = true;
+    callServer('attendPull', key, 'กำลังดึงเวลาเรียน').then(function (r) { toast('ดึงเวลาเรียนแล้ว ' + r.added + ' ครั้ง'); remember('attendLoad', key, r.fresh); attendView(box, key, date); })
+      .catch(function (e) { fail(e); if ($('apull')) $('apull').disabled = false; });
+  };
+  if ($('alink')) $('alink').onclick = function () {
+    differ.forEach(function (r) { setMark(box.querySelector('tr[data-i="' + d.rows.indexOf(r) + '"] [data-m="' + linked[r.student_id] + '"]')); });
+    this.parentNode.textContent = 'ปรับให้ตรงกับ' + from + 'แล้ว ' + differ.length + ' คน กดบันทึกเวลาเรียนเพื่อยืนยัน';
+  };
+  $('asave').onclick = function () {
+    if (schEdit && !confirm('วันเรียนที่แก้ไว้ยังไม่บันทึกและจะหายไป ต้องการบันทึกเวลาเรียนหรือไม่')) return;
+    var out = {};
+    d.rows.forEach(function (r) { if (marks[r.student_id]) out[r.student_id] = marks[r.student_id]; });
+    $('asave').disabled = true;
+    callServer('attendSave', merge(key, { date: date, hours: $('ahours') ? $('ahours').value : 1, marks: out }), 'กำลังบันทึก')
+      .then(function (r) { S.dirty = false; toast('บันทึกเวลาเรียนแล้ว'); remember('attendLoad', key, r.fresh); attendView(box, key, date); }).catch(function (e) { fail(e); if ($('asave')) $('asave').disabled = false; });
+  };
+  if ($('adel')) $('adel').onclick = function () {
+    if (!confirm('ลบเวลาเรียนวันที่ ' + thaiDate(date) + ' หรือไม่')) return;
+    callServer('attendDelete', merge(key, { date: date }), 'กำลังลบ').then(function (r) { S.dirty = false; toast('ลบแล้ว'); remember('attendLoad', key, r.fresh); attendView(box, key, date); }).catch(fail);
+  };
+}
+</script>

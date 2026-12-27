@@ -1,0 +1,163 @@
+<script>
+/* ScriptsImport.html — นำเข้านักเรียน รายวิชา ครู จากไฟล์ Excel (ES5) อ่านไฟล์ในเบราว์เซอร์ ไม่อัปโหลดตัวไฟล์ */
+var IMPORT_KINDS = [
+  { kind: 'subjects', sheet: 'รายวิชา', size: 500, cols: { 'รหัสวิชา': 'subject_code', 'ชื่อวิชา': 'subject_name', 'หน่วยกิต': 'credit', 'ชั้น': 'class_level', 'ภาคเรียน': 'semester', 'ปีการศึกษา': 'academic_year' }, must: ['รหัสวิชา', 'ชื่อวิชา'], show: ['subject_code', 'subject_name'] },
+  { kind: 'students', sheet: 'นักเรียน', size: 500, cols: { 'รหัสนักเรียน': 'student_id', 'เลขประจำตัวประชาชน': 'national_id', 'คำนำหน้า': 'prefix', 'ชื่อ': 'first_name', 'นามสกุล': 'last_name', 'เพศ': 'gender', 'วันเกิด': 'birthdate', 'ชั้น': 'class_level', 'ห้อง': 'room', 'สถานะ': 'status' }, must: ['รหัสนักเรียน', 'ชื่อ', 'นามสกุล'], show: ['student_id', 'first_name', 'last_name'] },
+  { kind: 'teachers', sheet: 'ครู', size: 10, cols: { 'ชื่อผู้ใช้': 'username', 'ชื่อ-สกุล': 'fullname', 'ตำแหน่ง': 'position', 'รหัสผ่านเริ่มต้น': 'password', 'ห้องที่รับผิดชอบ': 'rooms', 'ครูประจำชั้นห้อง': 'homeroom' }, must: ['ชื่อผู้ใช้', 'ชื่อ-สกุล'], show: ['username', 'fullname'] }
+];
+
+// ---------- อ่านไฟล์ .xlsx (zip + XML) ด้วยความสามารถของเบราว์เซอร์ ----------
+function unzipXlsx(buf) {
+  var v = new DataView(buf), end = -1, files = {}, dec = new TextDecoder('utf-8');
+  for (var i = buf.byteLength - 22; i >= 0 && i > buf.byteLength - 66000; i--) if (v.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  if (end < 0) throw new Error('ไฟล์นี้ไม่ใช่ .xlsx กรุณาบันทึกเป็น Excel Workbook (.xlsx)');
+  for (var n = v.getUint16(end + 10, true), p = v.getUint32(end + 16, true); n > 0; n--) {
+    var name = dec.decode(new Uint8Array(buf, p + 46, v.getUint16(p + 28, true))), at = v.getUint32(p + 42, true);
+    files[name] = { method: v.getUint16(p + 10, true), size: v.getUint32(p + 20, true), start: at + 30 + v.getUint16(at + 26, true) + v.getUint16(at + 28, true) };
+    p += 46 + v.getUint16(p + 28, true) + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+  }
+  return function (name) {
+    var f = files[name], raw;
+    if (!f) return Promise.resolve(null);
+    raw = new Blob([new Uint8Array(buf, f.start, f.size)]);
+    if (f.method === 8) {
+      if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('เบราว์เซอร์นี้เก่าเกินไป กรุณาใช้ Chrome หรือ Edge รุ่นล่าสุด'));
+      raw = new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw')));
+    } else raw = new Response(raw);
+    return raw.text().then(function (t) { return new DOMParser().parseFromString(t, 'application/xml'); });
+  };
+}
+function xmlAll(node, tag) { return node ? Array.prototype.slice.call(node.getElementsByTagNameNS('*', tag)) : []; }
+function xmlText(node) {   // ข้าม rPh ซึ่งเป็นคำอ่านกำกับ
+  return xmlAll(node, 't').filter(function (t) { return t.parentNode.localName !== 'rPh'; }).map(function (t) { return t.textContent; }).join('');
+}
+/** คืน {ชื่อแผ่น: [{n: เลขแถว, c: {A: ค่า}}]} */
+function readXlsx(buf) {
+  var get, shared = [], rel = {};
+  try { get = unzipXlsx(buf); } catch (e) { return Promise.reject(/xlsx/.test(e.message) ? e : new Error('อ่านไฟล์ไม่ได้ ไฟล์อาจเสียหรือตั้งรหัสผ่านไว้')); }
+  return Promise.all([get('xl/workbook.xml'), get('xl/_rels/workbook.xml.rels'), get('xl/sharedStrings.xml')]).then(function (d) {
+    if (!d[0]) throw new Error('ไฟล์นี้ไม่ใช่ .xlsx กรุณาบันทึกเป็น Excel Workbook (.xlsx)');
+    xmlAll(d[1], 'Relationship').forEach(function (r) { rel[r.getAttribute('Id')] = r.getAttribute('Target').replace(/^\/?(xl\/)?/, 'xl/'); });
+    shared = xmlAll(d[2], 'si').map(xmlText);
+    var sheets = xmlAll(d[0], 'sheet').map(function (s) { return { name: s.getAttribute('name').trim(), path: rel[s.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')] }; });
+    return Promise.all(sheets.map(function (s) { return get(s.path); })).then(function (docs) {
+      var out = {};
+      docs.forEach(function (doc, i) {
+        out[sheets[i].name] = xmlAll(doc, 'row').map(function (r) {
+          var c = {};
+          xmlAll(r, 'c').forEach(function (x) {
+            var t = x.getAttribute('t'), v = xmlAll(x, 'v')[0], val = v ? v.textContent : '';
+            if (t === 's') val = shared[+val] || ''; else if (t === 'inlineStr') val = xmlText(x); else if (t === 'e') val = '';
+            else if (t !== 'str' && t !== 'b' && val !== '') val = { num: Number(val) };
+            c[(x.getAttribute('r') || '').replace(/\d/g, '')] = val;
+          });
+          return { n: +r.getAttribute('r'), c: c };
+        });
+      });
+      return out;
+    });
+  });
+}
+function cellText(v, isDate) {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'object') return String(v).trim();
+  if (isDate && v.num > 3000) return new Date(Date.UTC(1899, 11, 30) + Math.floor(v.num) * 864e5).toISOString().slice(0, 10);   // Excel เก็บวันที่เป็นลำดับวัน
+  return String(v.num % 1 ? Math.round(v.num * 1e6) / 1e6 : v.num);
+}
+/** แปลงแผ่นงานเป็นรายการ คืน null ถ้าไม่มีแผ่นนี้ในไฟล์ */
+function sheetRows(book, k) {
+  var rows = book[k.sheet], map = {}, found = {}, out = [];
+  if (!rows || !rows.length) return null;
+  Object.keys(rows[0].c).forEach(function (col) {
+    var h = cellText(rows[0].c[col]).replace(/\*/g, '').trim();
+    if (k.cols[h]) { map[col] = k.cols[h]; found[h] = true; }
+  });
+  var miss = k.must.filter(function (h) { return !found[h]; });
+  if (rows[0].n !== 1 || miss.length) throw new Error('แผ่นงาน ' + k.sheet + ' ไม่พบหัวคอลัมน์ ' + (miss.join(', ') || 'ในแถวที่ 1') + ' กรุณาใช้แม่แบบล่าสุด');
+  rows.slice(1).forEach(function (r) {
+    var o = {}, any = false;
+    Object.keys(map).forEach(function (col) { var v = cellText(r.c[col], map[col] === 'birthdate'); o[map[col]] = v; if (v) any = true; });
+    if (any) out.push({ n: r.n, o: o });
+  });
+  return out;
+}
+function saveBlob(blob, name) {
+  var url = URL.createObjectURL(blob), l = document.createElement('a');
+  l.href = url; l.download = name; l.target = '_self'; document.body.appendChild(l); l.click(); l.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+}
+
+// ---------- หน้านำเข้าข้อมูล ----------
+function pageImport() {
+  S.page = 'import';
+  $('page').innerHTML = '<h1>นำเข้าข้อมูล</h1><p>เพิ่มนักเรียน รายวิชา และครูครั้งละหลายรายการจากไฟล์ Excel รายการที่มีอยู่แล้วจะข้าม ไม่เขียนทับ</p>' +
+    '<div class="panel"><h2>1. ดาวน์โหลดแม่แบบและกรอกข้อมูล</h2><button type="button" class="btn btn-outline-primary" id="imT">ดาวน์โหลดแม่แบบ Excel</button></div>' +
+    '<div class="panel"><h2><label for="imF">2. เลือกไฟล์ที่กรอกแล้ว</label></h2><input class="form-control" type="file" id="imF" accept=".xlsx"><p class="text-secondary mt-2 mb-0">ระบบตรวจให้ดูก่อน ยังไม่บันทึก</p></div><div id="imR" aria-live="polite"></div>';
+  $('imT').onclick = function () {
+    var s = atob(TEMPLATE_XLSX), a = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i);
+    saveBlob(new Blob([a], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'แม่แบบเพิ่มข้อมูล.xlsx');
+  };
+  $('imF').onchange = function () {
+    var f = this.files[0], input = this;
+    if (!f) return;
+    if (!leaveOk()) { input.value = ''; return; }
+    var show = function (e) { if ($('imR')) $('imR').innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; };
+    $('imR').innerHTML = '<div class="empty">กำลังตรวจไฟล์</div>';
+    if (f.size > 10 * 1024 * 1024) { show(new Error('ไฟล์ใหญ่เกิน 10 MB')); input.value = ''; return; }
+    f.arrayBuffer().then(readXlsx).then(function (book) {
+      var jobs = [];
+      IMPORT_KINDS.forEach(function (k) { var rows = sheetRows(book, k); if (rows && rows.length) jobs.push({ k: k, rows: rows }); });
+      if (!jobs.length) throw new Error('ไม่พบข้อมูลในแผ่นงาน นักเรียน รายวิชา หรือครู กรุณากรอกตั้งแต่แถวที่ 2 ของแม่แบบ');
+      return Promise.all(jobs.map(function (j) {
+        if (j.rows.length > 5000) throw new Error('แผ่นงาน ' + j.k.sheet + ' เกิน 5,000 แถว กรุณาแบ่งไฟล์');
+        return callServer('importCheck', { kind: j.k.kind, rows: j.rows.map(function (r) { return r.o; }) }, 'กำลังตรวจข้อมูล').then(function (d) { j.res = d.results; });
+      })).then(function () { if (S.page === 'import') importReview(jobs); });
+    }).catch(show);
+    input.value = '';   // เลือกไฟล์เดิมซ้ำหลังแก้ไขได้
+  };
+}
+
+function importReview(jobs) {
+  function of(j, st) { return j.rows.filter(function (r, i) { return j.res[i].status === st; }); }
+  var total = 0;
+  $('imR').innerHTML = '<h2>3. ตรวจผลก่อนบันทึก</h2>' + jobs.map(function (j) {
+    var ok = of(j, 'ok').length, old = of(j, 'exists').length, bad = [];
+    j.rows.forEach(function (r, i) { if (j.res[i].status === 'error') bad.push({ n: r.n, who: j.k.show.map(function (f) { return r.o[f]; }).join(' '), msg: j.res[i].message }); });
+    total += ok;
+    return '<div class="panel"><h3 class="fs-5">' + j.k.sheet + '</h3><p class="mb-2"><b class="text-success">พร้อมนำเข้า ' + ok + '</b>, มีอยู่แล้ว ' + old + ' (ข้าม), <b class="' + (bad.length ? 'text-danger' : '') + '">ต้องแก้ ' + bad.length + '</b></p>' +
+      (bad.length ? '<div style="max-height:320px;overflow:auto">' + table([{ h: 'แถวใน Excel', cls: 'num', k: 'n' }, { h: 'รายการ', k: 'who' }, { h: 'สิ่งที่ต้องแก้', k: 'msg' }], bad.slice(0, 200), '') + '</div>' + (bad.length > 200 ? '<p>แสดง 200 แถวแรก</p>' : '') : '') + '</div>';
+  }).join('') + (total ? '<button type="button" class="btn btn-primary" id="imGo">นำเข้า ' + total + ' รายการที่พร้อม</button><p class="text-secondary mt-2">แถวที่ต้องแก้ ให้แก้ในไฟล์แล้วเลือกไฟล์เดิมซ้ำได้</p>' : '<div class="alert alert-warning">ไม่มีรายการใหม่ที่พร้อมนำเข้า</div>');
+  if (!total) return;
+  $('imGo').onclick = function () {
+    $('imGo').disabled = true; $('imF').disabled = true;
+    var done = {}, pw = [], n = 0, chain = Promise.resolve();
+    S.dirty = true;   // เตือนถ้าออกจากหน้าระหว่างนำเข้า
+    jobs.forEach(function (j) {
+      var list = of(j, 'ok').map(function (r) { return r.o; });
+      done[j.k.sheet] = 0;
+      for (var i = 0; i < list.length; i += j.k.size) (function (part) {
+        chain = chain.then(function () { return callServer('importSave', { kind: j.k.kind, rows: part }, 'กำลังนำเข้า ' + n + '/' + total); }).then(function (d) {
+          n += part.length; done[j.k.sheet] += d.added; pw = pw.concat(d.passwords); });
+      })(list.slice(i, i + j.k.size));
+    });
+    chain.then(function () { importDone(done, pw, ''); }, function (e) { importDone(done, pw, e.message); });
+  };
+}
+
+function importDone(done, pw, error) {
+  S.dirty = pw.length > 0;   // กันปิดหน้าก่อนเก็บรหัสผ่าน
+  if (S.page !== 'import' || !$('imR')) return;
+  $('imF').disabled = false;
+  $('imR').innerHTML = (error ? '<div class="alert alert-danger">หยุดกลางคัน: ' + esc(error) + ' เลือกไฟล์เดิมอีกครั้งเพื่อนำเข้าส่วนที่เหลือ รายการที่เข้าแล้วจะถูกข้าม</div>' : '') +
+    '<div class="alert alert-success">นำเข้าแล้ว ' + Object.keys(done).map(function (k) { return esc(k) + ' ' + done[k] + ' รายการ'; }).join(', ') + '</div>' +
+    (pw.length ? '<div class="panel"><h2>รหัสผ่านเริ่มต้นของครู</h2><p><b>แสดงครั้งเดียว</b> กรุณาดาวน์โหลดเก็บไว้แจ้งครูเป็นรายคน และให้ครูเปลี่ยนรหัสผ่านหลังเข้าใช้ครั้งแรก</p><button type="button" class="btn btn-primary mb-3" id="imP">ดาวน์โหลดรายการรหัสผ่าน</button>' +
+      table([{ h: 'ชื่อ-สกุล', k: 'fullname' }, { h: 'ชื่อผู้ใช้', k: 'username' }, { h: 'รหัสผ่าน', k: 'password' }], pw, '') + '</div>' : '');
+  if (pw.length) $('imP').onclick = function () {
+    function q(v) { v = String(v); return '"' + (/^[=+\-@]/.test(v) ? "'" : '') + v.replace(/"/g, '""') + '"'; }
+    // ="..." กัน Excel แปลงรหัสผ่านที่เป็นตัวเลขล้วน
+    saveBlob(new Blob(['\ufeffชื่อ-สกุล,ชื่อผู้ใช้,รหัสผ่าน\r\n' + pw.map(function (u) { return q(u.fullname) + ',' + q(u.username) + ',"=""' + u.password + '"""'; }).join('\r\n')], { type: 'text/csv' }), 'รหัสผ่านครู.csv');
+    S.dirty = false;
+  };
+}
+</script>

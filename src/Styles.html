@@ -1,0 +1,136 @@
+<style>
+  @font-face { font-family: 'TH Sarabun New'; font-weight: 400; font-display: swap;
+    src: local('TH Sarabun New'), url('https://cdn.jsdelivr.net/npm/@apw-pdf/fonts@0.1.0/files/THSarabunNew-Regular.ttf') format('truetype'); }
+  @font-face { font-family: 'TH Sarabun New'; font-weight: 700; font-display: swap;
+    src: local('TH Sarabun New Bold'), url('https://cdn.jsdelivr.net/npm/@apw-pdf/fonts@0.1.0/files/THSarabunNew-Bold.ttf') format('truetype'); }
+  :root { --ink: #1d2b33; --brand: #0f4c5c; --brand-dark: #0a3642; --line: #cfd8dc; --ground: #f1f4f5; --gold: #b98a2f; }
+  [hidden] { display: none !important; }
+  body { font-family: 'Sarabun', sans-serif; color: var(--ink); background: var(--ground); line-height: 1.6; }
+  .btn-primary { --bs-btn-bg: var(--brand); --bs-btn-border-color: var(--brand); --bs-btn-hover-bg: var(--brand-dark); --bs-btn-hover-border-color: var(--brand-dark);
+    --bs-btn-active-bg: var(--brand-dark); --bs-btn-disabled-bg: var(--brand); --bs-btn-disabled-border-color: var(--brand); }
+  .btn-outline-primary { --bs-btn-color: var(--brand); --bs-btn-border-color: var(--brand); --bs-btn-hover-bg: var(--brand); --bs-btn-hover-border-color: var(--brand); --bs-btn-active-bg: var(--brand); }
+  a { color: var(--brand); }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 1px; }
+
+  .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 16px; background: var(--brand); }
+  .login-box { background: #fff; width: 100%; max-width: 400px; padding: 32px; border-top: 6px solid var(--gold); border-radius: 4px; }
+  .login-box h1 { font-size: 1.7rem; font-weight: 700; margin-bottom: 24px; }
+  .login-school { margin: 0; color: #52636b; }
+
+  .topbar { background: var(--brand); color: #fff; border-bottom: 4px solid var(--gold); display: flex; align-items: center; gap: 12px; padding: 10px 20px; }
+  .topbar-title { font-size: 1.15rem; margin-right: auto; }
+  .shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+  .side { background: #fff; border-right: 1px solid var(--line); min-height: calc(100vh - 60px); padding: 16px 0; }
+  .side button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 11px 20px; border-left: 4px solid transparent; color: var(--ink); }
+  .side button:hover { background: var(--ground); }
+  .side button[aria-current=page] { border-left-color: var(--gold); background: var(--ground); font-weight: 600; color: var(--brand); }
+  .page { padding: 24px; outline: 0; }
+  .page h1 { font-size: 1.5rem; font-weight: 700; margin-bottom: 16px; }
+  .page h2 { font-size: 1.1rem; font-weight: 600; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 16px; }
+  .bar label { font-size: .9rem; display: block; }
+  .bar .grow { flex: 1 1 200px; }
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 16px; margin-bottom: 16px; }
+  .panel.flush { padding: 0; overflow-x: auto; }
+  .panel table { margin: 0; }
+  .panel th { background: #e6ecee; font-weight: 600; white-space: nowrap; }
+  .panel td { vertical-align: middle; overflow-wrap: anywhere; }
+  .panel td:first-child { white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .act { white-space: nowrap; text-align: right; }
+  .empty { padding: 32px 16px; text-align: center; color: #52636b; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); background: #fff; border: 1px solid var(--line); border-radius: 4px; margin-bottom: 24px; }
+  .stats div { padding: 16px 20px; border-right: 1px solid var(--line); }
+  .stats div:last-child { border-right: 0; }
+  .stats b { display: block; font-size: 1.8rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .score { width: 88px; text-align: right; }
+  .gsel { min-width: 150px; }
+  .tabs { display: flex; flex-wrap: wrap; border-bottom: 2px solid var(--brand); margin-bottom: 16px; }
+  .tabs button { border: 0; background: none; padding: 9px 14px; color: var(--ink); }
+  .tabs button:hover { background: #e6ecee; }
+  .tabs button[aria-selected=true] { background: var(--brand); color: #fff; font-weight: 600; }
+  .entry th { white-space: normal; min-width: 96px; vertical-align: bottom; line-height: 1.3; }
+  .entry th small { font-weight: 400; }
+  .entry th:first-child, .entry td:first-child { position: sticky; left: 0; z-index: 1; background: #fff; min-width: 170px; border-right: 1px solid var(--line); }
+  .entry th:first-child { background: #e6ecee; }
+  .entry tr.dirty td:first-child { background: #fff7e2; }
+  .entry td[data-t] { font-weight: 600; min-width: 72px; }
+  .entry select { min-width: 92px; }
+  .entry select[data-f=grade_manual] { min-width: 160px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .days { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+  .days > div { display: grid; grid-template-columns: 64px auto; align-items: center; gap: 2px 6px; }
+  .days label { grid-column: 1 / 3; white-space: nowrap; }
+  .btn-outline-warning.pend { color: #7a4300; border-color: #b7791f; border-style: dashed; }
+  .btn-outline-warning.pend:hover { background: #fff7e2; }
+  details.panel summary { cursor: pointer; }
+  .marks { display: inline-flex; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+  .marks button { border: 0; border-right: 1px solid var(--line); background: #fff; padding: 7px 12px; white-space: nowrap; }
+  .marks button:last-child { border-right: 0; }
+  .marks button[aria-pressed=true] { background: #8a4b08; color: #fff; }
+  .marks button[data-m=""][aria-pressed=true] { background: var(--brand); }
+  tr.dirty td { background: #fff7e2; }
+  .busy { position: fixed; right: 16px; bottom: 16px; background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 4px; z-index: 2000; }
+  .note { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 90vw; background: #14532d; color: #fff; padding: 12px 20px; border-radius: 4px; z-index: 2100; }
+  .note.bad { background: #8b1e1e; }
+
+  /* หน้ากระดาษ A4: ขอบบน 2.5 ซม. ซ้าย 2 ซม. ตัวอักษร 14 pt */
+  .paper-scroll { overflow-x: auto; }
+  .paper { position: relative; width: 210mm; min-height: 297mm; margin: 0 auto; padding: 25mm 15mm 15mm 20mm; background: #fff; border: 1px solid var(--line);
+    font-family: 'TH Sarabun New', 'TH SarabunPSK', 'Sarabun', sans-serif; font-size: 14pt; line-height: 1.15; color: #000; }
+  .paper .c { text-align: center; }
+  .paper .r { text-align: right; }
+  .paper .hd { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: start; }
+  .paper .logo { height: 20mm; }
+  .paper h3 { font-size: 18pt; font-weight: 700; margin: 0; }
+  .paper table { width: 100%; border-collapse: collapse; margin-top: 6pt; }
+  .paper .grid td, .paper .grid th { border: .6pt solid #000; padding: 0 3pt; font-weight: 400; }
+  .paper .grid .b { font-weight: 700; }
+  .paper .info { border: .6pt solid #000; }
+  .paper .info td { padding: 0 6pt; width: 50%; }
+  .paper .yr { break-inside: avoid; }
+  .paper .foot { display: grid; grid-template-columns: 43% 1fr; margin-top: 4pt; break-inside: avoid; }
+  .paper .foot table { margin: 0; }
+  .paper .foot .grid { align-self: start; }
+  .paper .sg { display: grid; grid-template-columns: 1fr 1fr; text-align: center; row-gap: 4pt; }
+  .paper .sg div { padding-top: 22pt; }
+  .paper .sign { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; padding-top: 30pt; break-inside: avoid; }
+  .paper .wm { position: absolute; inset: 0; display: grid; place-items: center; font-size: 90pt; font-weight: 700; color: rgba(0,0,0,.07); pointer-events: none; }
+  .paper .wm span { transform: rotate(-50deg); white-space: nowrap; }
+
+  /* ปพ.5 รายวิชา: ตารางรายชื่อใช้ตัวอักษร 11 pt เพื่อให้หนึ่งห้องพอดีหนึ่งหน้า */
+  .paper.p5 { margin-bottom: 16px; padding-top: 15mm; }
+  .p5 small { font-size: 11pt; }
+  .p5 .fix { table-layout: fixed; font-size: 11pt; line-height: 1; margin: 0; }
+  .p5 .fix td { padding: 2pt 1pt 0; line-height: .9; overflow-x: clip; }
+  .p5 .fix th { padding: .4pt 1pt; overflow: visible; }
+  .p5 .fix .nm { white-space: nowrap; padding-left: 3pt; }
+  .p5 tr { break-inside: avoid; }
+  .paper.p5 .grid th { text-align: center; font-weight: 700; vertical-align: bottom; }
+  .paper.p5 .grid .ttl { border: 0; font-size: 14pt; line-height: 1.1; font-weight: 400; padding-bottom: 4pt; white-space: normal; }
+  .paper.p5 .grid .pad { border: 0; }
+  .p5 .up { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; line-height: 1; padding: 2pt 0; font-size: 10.5pt; margin-left: 2pt; }
+  .p5 .inf { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10mm; margin-top: 8pt; }
+
+  @media (max-width: 991px) {
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    .side { display: none; min-height: 0; border-bottom: 1px solid var(--line); }
+    .side.open { display: block; }
+    .topbar { flex-wrap: wrap; }
+    .page { padding: 16px; }
+  }
+  @media print {
+    @page { size: A4 portrait; margin: 25mm 15mm 15mm 20mm; }
+    body { background: #fff; }
+    .no-print, #dlg { display: none !important; }
+    .shell { display: block; }
+    .page { padding: 0; }
+    .paper-scroll { overflow: visible; }
+    .paper { width: auto; min-height: 0; margin: 0; padding: 0 1px; border: 0; }
+    .paper .wm { position: fixed; }
+    .tabs, #page > h1:has(~ .tabs), .bar:has(~ .tabs) { display: none; }
+    .paper.p5 { margin: 0; padding: 0 1px; page: book5; }
+    .paper.p5 + .paper.p5 { break-before: page; }
+    @page book5 { margin-top: 15mm; @bottom-right { content: 'หน้า ' counter(page) ' / ' counter(pages); font: 11pt 'TH Sarabun New', sans-serif; } }
+  }
+</style>
